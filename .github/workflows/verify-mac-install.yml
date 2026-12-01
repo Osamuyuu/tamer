@@ -1,0 +1,37 @@
+name: verify-mac-install
+
+# Runs the documented one-line macOS install on a clean Mac and checks the result:
+# plug-ins in place, no quarantine flag (so Gatekeeper will not block them), signatures valid, auval passes.
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'install-mac.sh', '.github/workflows/verify-mac-install.yml' ]
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+jobs:
+  install:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: One-line install (same script as in the README)
+        run: bash install-mac.sh
+
+      - name: Check installed plug-ins
+        run: |
+          set -e
+          V="$HOME/Library/Audio/Plug-Ins/VST3/Tamer.vst3"
+          A="$HOME/Library/Audio/Plug-Ins/Components/Tamer.component"
+          test -f "$V/Contents/MacOS/Tamer" && test -f "$A/Contents/MacOS/Tamer"
+          if xattr -r "$V" "$A" | grep -q com.apple.quarantine; then echo "quarantine flag present"; exit 1; fi
+          echo "no quarantine flag"
+          codesign --verify --deep --strict "$V" && codesign --verify --deep --strict "$A" && echo "signatures valid"
+          lipo -info "$V/Contents/MacOS/Tamer"
+
+      - name: auval
+        run: |
+          sleep 2
+          auval -v aufx Tmr1 Rply

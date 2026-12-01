@@ -11,14 +11,20 @@ and turns down only those, only while they stick out. It was tuned on close-mike
 
 ## 다운로드 / Download
 
-[Releases](../../releases) 페이지에서 `Tamer-windows.zip` 또는 `Tamer-mac.zip`을 받으세요.
+**macOS** — 터미널(Terminal)에 아래 한 줄을 붙여 넣고 Enter → DAW 재시작. 관리자 암호 필요 없음, 보안 경고 안 뜸.
 
-| | 설치 |
-|---|---|
-| Windows | `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작 (`C:\Program Files\Common Files\VST3`) |
-| macOS | `install.command` 우클릭 → 열기 (처음 한 번) → DAW 재시작 (`~/Library/Audio/Plug-Ins`) |
+```
+curl -fsSL https://raw.githubusercontent.com/Osamuyuu/tamer/main/install-mac.sh | bash
+```
 
-The macOS build is ad-hoc signed, not notarized: open `install.command` with right-click → Open the first time.
+The macOS build is not notarized. Files downloaded by a browser get macOS's quarantine flag and Gatekeeper
+blocks them ("Apple could not verify ... is free of malware"); files downloaded with `curl` are not quarantined,
+so the one-liner above installs without that warning (it also replaces an earlier, quarantined install).
+If you install from the zip instead: System Settings → Privacy & Security → *Open Anyway* after the first
+blocked attempt (right-click → Open no longer works since macOS 15).
+
+**Windows** — [Releases](../../releases)에서 `Tamer-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
+(`C:\Program Files\Common Files\VST3`).
 
 ## 기능 / Features
 
