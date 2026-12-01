@@ -19,7 +19,7 @@ namespace
     const std::vector<FactoryPreset>& factory()
     {
         static const std::vector<FactoryPreset> presets = {
-            { u8"기본 (RPLAY 표준)", {} },
+            { u8"None", {} },
             { u8"약하게", { { "depth", 3.5f }, { "sens", 45.0f } } },
             { u8"강하게", { { "depth", 9.0f }, { "sens", 60.0f } } },
             { u8"치찰음 집중 (5~10k)", { { "depth", 7.0f }, { "q", 55.0f }, { "n0_freq", 4200.0f } } },
@@ -41,7 +41,7 @@ PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s) : state (s)
 juce::File PresetManager::getUserDirectory()
 {
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-               .getChildFile ("RPLAY").getChildFile ("Tamer").getChildFile ("Presets");
+               .getChildFile ("Tamer").getChildFile ("Presets");
 }
 
 void PresetManager::refresh()

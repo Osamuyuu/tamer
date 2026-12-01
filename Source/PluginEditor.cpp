@@ -388,20 +388,11 @@ void TamerAudioProcessorEditor::paint (juce::Graphics& g)
     g.setColour (colours::panelLine);
     g.drawHorizontalLine (top.getBottom() - 1, 0.0f, (float) getWidth());
 
-    if (titleArea.getWidth() > 120)
+    if (titleArea.getWidth() > 90)
     {
-        const auto big = uiFont (22.0f, true), small = uiFont (11.0f);
-        const float wBig = juce::GlyphArrangement::getStringWidth (big, "TAMER");
-        const float wSmall = juce::GlyphArrangement::getStringWidth (small, "by RPLAY");
-        const float x0 = (float) titleArea.getCentreX() - (wBig + 8.0f + wSmall) * 0.5f;
-        const float cy = (float) titleArea.getCentreY();
-        g.setFont (big);
+        g.setFont (uiFont (22.0f, true));
         g.setColour (colours::accent);
-        g.drawText ("TAMER", juce::Rectangle<float> (x0, cy - 15.0f, wBig + 2.0f, 30.0f), juce::Justification::centredLeft);
-        g.setFont (small);
-        g.setColour (colours::textDim);
-        g.drawText ("by RPLAY", juce::Rectangle<float> (x0 + wBig + 8.0f, cy - 7.0f, wSmall + 4.0f, 18.0f),
-                    juce::Justification::centredLeft);
+        g.drawText ("TAMER", titleArea, juce::Justification::centred);
     }
 
     auto bottom = getLocalBounds().removeFromBottom (32);

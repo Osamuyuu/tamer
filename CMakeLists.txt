@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Tamer VERSION 1.1.0)
+project(Tamer VERSION 1.1.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ if(APPLE)
 endif()
 
 juce_add_plugin(Tamer
-    COMPANY_NAME "RPLAY"
+    COMPANY_NAME "Osamuyuu"
     PRODUCT_NAME "Tamer"
     PLUGIN_MANUFACTURER_CODE Rply
     PLUGIN_CODE Tmr1
@@ -44,7 +44,7 @@ juce_add_plugin(Tamer
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Fx Dynamics
     AU_MAIN_TYPE kAudioUnitType_Effect
-    BUNDLE_ID com.rplay.tamer
+    BUNDLE_ID com.osamuyuu.tamer
     DESCRIPTION "Dynamic resonance suppressor"
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE)

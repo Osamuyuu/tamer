@@ -23,7 +23,7 @@ if [ -d "$VST3_DIR/Tamer.vst3" ] && [ -d "$AU_DIR/Tamer.component" ]; then
     echo "[OK] Installed:"
     echo "  $VST3_DIR/Tamer.vst3"
     echo "  $AU_DIR/Tamer.component"
-    echo "Restart Studio One / Logic. The plug-in is listed as RPLAY - Tamer."
+    echo "Restart Studio One / Logic. Look for Tamer (vendor: Osamuyuu)."
 else
     echo "[FAIL] Copy failed."
 fi

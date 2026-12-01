@@ -5,7 +5,7 @@
 namespace tamer
 {
 
-/** Factory presets (built in) + user presets (XML files in Documents/RPLAY/Tamer/Presets). */
+/** Factory presets (built in) + user presets (XML files in Documents/Tamer/Presets). */
 class PresetManager
 {
 public:

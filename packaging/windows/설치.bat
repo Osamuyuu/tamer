@@ -27,7 +27,7 @@ if /i "%~1"=="/elevated" exit /b
 :verify
 if exist "%DST%\Contents\x86_64-win\Tamer.vst3" (
     echo [OK] Installed: %DST%
-    echo Start or restart Studio One. The plug-in is listed as RPLAY - Tamer.
+    echo Start or restart Studio One. Look for Tamer (vendor: Osamuyuu).
 ) else (
     echo [FAIL] Not found after install: %DST%
 )

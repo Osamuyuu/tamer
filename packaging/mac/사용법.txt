@@ -1,11 +1,11 @@
-Tamer v1.1 (RPLAY) — 공진 억제 플러그인 (macOS: VST3 + AU, Apple Silicon / Intel 공용, macOS 10.15 이상)
+Tamer v1.1.1 — 공진 억제 플러그인 (macOS: VST3 + AU, Apple Silicon / Intel 공용, macOS 10.15 이상)
 
 ■ 설치 (권장: 보안 경고 없이)
   1. 터미널(Terminal) 앱을 열고 아래 한 줄을 붙여 넣은 뒤 Enter
        curl -fsSL https://raw.githubusercontent.com/Osamuyuu/tamer/main/install-mac.sh | bash
      (터미널로 받은 파일에는 macOS가 '인터넷에서 받음' 표시를 붙이지 않아서
       "Apple은 ... 악성 코드가 없음을 확인할 수 없습니다" 경고가 안 뜸. 예전 설치본도 교체됨)
-  2. Studio One / Logic 재시작 → 플러그인 목록 RPLAY > Tamer
+  2. Studio One / Logic 재시작 → 플러그인 목록 Osamuyuu > Tamer (브라우저 검색창에 Tamer)
      설치 위치 (관리자 암호 필요 없음):
        ~/Library/Audio/Plug-Ins/VST3/Tamer.vst3
        ~/Library/Audio/Plug-Ins/Components/Tamer.component  (AU, Logic용)
@@ -44,7 +44,7 @@ Tamer v1.1 (RPLAY) — 공진 억제 플러그인 (macOS: VST3 + AU, Apple Silic
   Bypass       원음 (지연 보정됨, Studio One 바이패스와 연동)
   A / B / Copy 세팅 두 개 비교, Copy = 지금 세팅을 다른 쪽에 복사
   Undo / Redo  되돌리기
-  프리셋       기본 7개 + Save로 내 프리셋 저장 (~/Documents/RPLAY/Tamer/Presets)
+  프리셋       기본 7개 + Save로 내 프리셋 저장 (~/Documents/Tamer/Presets)
                프리셋을 바꿔도 Auto Gain·Delta·Bypass 상태는 그대로 유지
   Stereo       L/R 또는 Mid/Side
   Link         100 %면 좌우를 같은 양으로 처리 (바이노럴 정위 유지). 낮추면 채널별로 따로

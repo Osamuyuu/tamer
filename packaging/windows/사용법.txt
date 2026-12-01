@@ -1,8 +1,8 @@
-Tamer v1.1 (RPLAY) — 공진 억제 플러그인 (VST3, Windows 64bit)
+Tamer v1.1.1 — 공진 억제 플러그인 (VST3, Windows 64bit)
 
 ■ 설치
   설치.bat 더블클릭 → 관리자 승인 "예" → Studio One 재시작
-  Studio One 플러그인 목록: RPLAY > Tamer
+  Studio One 플러그인 목록: Osamuyuu > Tamer (브라우저 검색창에 Tamer)
   제거는 제거.bat
 
 ■ 노브
@@ -35,7 +35,7 @@ Tamer v1.1 (RPLAY) — 공진 억제 플러그인 (VST3, Windows 64bit)
   Bypass       원음 (지연 보정됨, Studio One 바이패스와 연동)
   A / B / Copy 세팅 두 개 비교, Copy = 지금 세팅을 다른 쪽에 복사
   Undo / Redo  되돌리기
-  프리셋       기본 7개 + Save로 내 프리셋 저장 (문서\RPLAY\Tamer\Presets)
+  프리셋       기본 7개 + Save로 내 프리셋 저장 (문서\Tamer\Presets)
                프리셋을 바꿔도 Auto Gain·Delta·Bypass 상태는 그대로 유지
   Stereo       L/R 또는 Mid/Side
   Link         100 %면 좌우를 같은 양으로 처리 (바이노럴 정위 유지). 낮추면 채널별로 따로

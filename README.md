@@ -3,8 +3,8 @@
 ![Tamer](docs/screenshot.png)
 
 **Tamer** finds resonances that stick out of the spectrum *at that moment* (harshness, ringing, sibilance)
-and turns down only those, only while they stick out. It was tuned on close-miked voice recordings
-(dialogue / ASMR), so by default it leaves the voice's fundamental and first formant alone.
+and turns down only those, only while they stick out. It was tuned on close-miked voice recordings,
+so by default it leaves the voice's fundamental and first formant alone.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
 - Built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz), host-compensated
@@ -40,7 +40,7 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | Priority curve | up to 6 nodes (Bell / Low Cut / High Cut) scale the processing per frequency |
 | Delta / Bypass | listen to what is removed / latency-compensated bypass |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
-| A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/RPLAY/Tamer/Presets`) |
+| A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`) |
 
 ## How it works
 
