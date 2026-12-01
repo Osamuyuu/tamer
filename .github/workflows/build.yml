@@ -12,7 +12,10 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    # Intel runner: the arm64 pool is capacity-constrained. The build is still universal (arm64 + x86_64);
+    # the tests below run the x86_64 slice.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
