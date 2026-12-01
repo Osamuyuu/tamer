@@ -1,0 +1,103 @@
+#include "Params.h"
+
+#include <cmath>
+
+namespace tamer
+{
+
+const NodeDefault kNodeDefaults[kNumNodes] = {
+    { true,  NodeLowCut,  1200.0f,                 100.0f, 1.0f },
+    { true,  NodeHighCut, 17959.393022786f,        100.0f, 1.0f / 3.0f },   // 16 kHz * 2^(1/6)
+    { false, NodeBell,    500.0f,                  100.0f, 1.0f },
+    { false, NodeBell,    2000.0f,                 100.0f, 1.0f },
+    { false, NodeBell,    5000.0f,                 100.0f, 1.0f },
+    { false, NodeBell,    10000.0f,                100.0f, 1.0f },
+};
+
+juce::String formatHz (float hz)
+{
+    if (hz >= 10000.0f) return juce::String (hz / 1000.0f, 1) + " kHz";
+    if (hz >= 1000.0f)  return juce::String (hz / 1000.0f, 2) + " kHz";
+    return juce::String (juce::roundToInt (hz)) + " Hz";
+}
+
+namespace
+{
+    using Range = juce::NormalisableRange<float>;
+    using FloatAttr = juce::AudioParameterFloatAttributes;
+
+    Range logRange (float lo, float hi)
+    {
+        return Range (lo, hi,
+                      [] (float s, float e, float n) { return s * std::pow (e / s, n); },
+                      [] (float s, float e, float v) { return std::log (v / s) / std::log (e / s); },
+                      [] (float s, float e, float v) { return juce::jlimit (s, e, v); });
+    }
+
+    Range skewed (float lo, float hi, float centre, float step = 0.0f)
+    {
+        Range r (lo, hi, step);
+        r.setSkewForCentre (centre);
+        return r;
+    }
+
+    FloatAttr fmt (juce::String unit, int decimals)
+    {
+        return FloatAttr()
+            .withLabel (unit)
+            .withStringFromValueFunction ([unit, decimals] (float v, int) { return juce::String (v, decimals) + " " + unit; })
+            .withValueFromStringFunction ([] (const juce::String& s) { return s.retainCharacters ("-0123456789.").getFloatValue(); });
+    }
+
+    void addFloat (juce::AudioProcessorValueTreeState::ParameterLayout& l, const juce::String& id,
+                   const juce::String& name, Range range, float def, FloatAttr attr)
+    {
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, range, def, attr));
+    }
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout l;
+
+    addFloat (l, pid::depth,   "Depth",       Range (0.0f, 20.0f, 0.01f),          6.0f,   fmt ("dB", 1));
+    addFloat (l, pid::sens,    "Sensitivity", Range (0.0f, 100.0f, 0.1f),          50.0f,  fmt ("%", 1));
+    addFloat (l, pid::q,       "Q",           Range (0.0f, 100.0f, 0.1f),          50.0f,  fmt ("%", 1));
+    addFloat (l, pid::attack,  "Attack",      skewed (0.5f, 50.0f, 5.0f, 0.01f),   5.0f,   fmt ("ms", 1));
+    addFloat (l, pid::release, "Release",     skewed (10.0f, 500.0f, 80.0f, 0.1f), 80.0f,  fmt ("ms", 0));
+    addFloat (l, pid::thresh,  "Threshold",   Range (kThreshMin, kThreshMax, 0.1f), -90.0f, fmt ("dB", 1));
+    addFloat (l, pid::slope,   "Slope",       Range (0.0f, 12.0f, 0.01f),          0.0f,   fmt ("dB/oct", 1));
+    addFloat (l, pid::mix,     "Mix",         Range (0.0f, 100.0f, 0.1f),          100.0f, fmt ("%", 1));
+    addFloat (l, pid::output,  "Output",      Range (-12.0f, 12.0f, 0.01f),        0.0f,   fmt ("dB", 1));
+    addFloat (l, pid::link,    "Link",        Range (0.0f, 100.0f, 0.1f),          100.0f, fmt ("%", 0));
+
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { pid::delta, 1 }, "Delta", false));
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { pid::bypass, 1 }, "Bypass", false));
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { pid::autogain, 1 }, "Auto Gain", false));
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { pid::stmode, 1 }, "Stereo Mode",
+                                                         juce::StringArray { "Stereo", "Mid/Side" }, 0));
+
+    for (int i = 0; i < kNumNodes; ++i)
+    {
+        const auto& d = kNodeDefaults[i];
+        const juce::String n = "Node " + juce::String (i + 1) + " ";
+
+        l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { pid::node (i, "on"), 1 }, n + "On", d.on));
+        l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { pid::node (i, "type"), 1 }, n + "Type",
+                                                             juce::StringArray { "Bell", "Low Cut", "High Cut" }, d.type));
+        addFloat (l, pid::node (i, "freq"), n + "Freq", logRange (kFreqMin, kFreqMax), d.freq,
+                  FloatAttr().withLabel ("Hz")
+                             .withStringFromValueFunction ([] (float v, int) { return formatHz (v); })
+                             .withValueFromStringFunction ([] (const juce::String& s)
+                             {
+                                 const float v = s.retainCharacters ("0123456789.").getFloatValue();
+                                 return s.containsIgnoreCase ("k") ? v * 1000.0f : v;
+                             }));
+        addFloat (l, pid::node (i, "amt"), n + "Amount", Range (0.0f, 200.0f, 0.1f), d.amt, fmt ("%", 0));
+        addFloat (l, pid::node (i, "width"), n + "Width", skewed (kWidthMin, kWidthMax, 1.0f), d.width,
+                  fmt ("oct", 2));
+    }
+    return l;
+}
+
+} // namespace tamer

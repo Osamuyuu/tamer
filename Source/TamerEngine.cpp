@@ -1,0 +1,624 @@
+#include "TamerEngine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace tamer
+{
+
+namespace
+{
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr int    kCepN = 2048;          // HG_NCEP
+    constexpr double kHgFmax = 4000.0;      // HG_FMAX
+    constexpr double kHgF0Min = 60.0;
+    constexpr double kHgF0Max = 1000.0;
+    constexpr float  kHgK = 0.42f;
+    constexpr float  kHgThr = 0.055f;
+    constexpr float  kValleyDb = 3.0f;
+    constexpr float  kRampDb = 6.0f;
+    constexpr float  kFloorRampDb = 12.0f;
+    constexpr double kDetTauMs = 10.0;
+    constexpr float  kOlaNorm = 1.0f / 1.5f;
+    constexpr float  kEps = 1e-20f;
+
+    constexpr int    kAgBlock = 256;
+    constexpr double kAgTauS = 2.0;
+    constexpr double kAgGateLufs = -60.0;
+    constexpr double kAgMaxDb = 12.0;
+
+    /** K-weighting as in tamer_ref.k_weighting: RBJ high shelf +4 dB @1.5 kHz (Q 0.7071), high pass 38 Hz (Q 0.5). */
+    void kWeighting (double fs, Biquad& shelf, Biquad& hp) noexcept
+    {
+        {
+            const double A = std::pow (10.0, 4.0 / 40.0);
+            const double w0 = 2.0 * kPi * 1500.0 / fs;
+            const double alpha = std::sin (w0) / (2.0 * (1.0 / std::sqrt (2.0)));
+            const double cw = std::cos (w0), sA = std::sqrt (A);
+            const double a0 = (A + 1) - (A - 1) * cw + 2 * sA * alpha;
+            shelf.b0 = A * ((A + 1) + (A - 1) * cw + 2 * sA * alpha) / a0;
+            shelf.b1 = -2 * A * ((A - 1) + (A + 1) * cw) / a0;
+            shelf.b2 = A * ((A + 1) + (A - 1) * cw - 2 * sA * alpha) / a0;
+            shelf.a1 = 2 * ((A - 1) - (A + 1) * cw) / a0;
+            shelf.a2 = ((A + 1) - (A - 1) * cw - 2 * sA * alpha) / a0;
+        }
+        {
+            const double w0 = 2.0 * kPi * 38.0 / fs;
+            const double alpha = std::sin (w0) / (2.0 * 0.5);
+            const double cw = std::cos (w0);
+            const double a0 = 1 + alpha;
+            hp.b0 = (1 + cw) / 2 / a0;
+            hp.b1 = -(1 + cw) / a0;
+            hp.b2 = (1 + cw) / 2 / a0;
+            hp.a1 = -2 * cw / a0;
+            hp.a2 = (1 - alpha) / a0;
+        }
+    }
+}
+
+//==============================================================================
+double nodeWeightAt (double freqHz, const NodeParams* nodes, int numNodes) noexcept
+{
+    double W = 1.0;
+    const double gg = std::max (freqHz, 1.0);
+
+    for (int i = 0; i < numNodes; ++i)
+    {
+        const auto& n = nodes[i];
+        if (! n.on)
+            continue;
+
+        const double w = std::max ((double) n.width, 0.05);
+        const double x = std::log2 (gg / (double) n.freq);
+
+        if (n.type == NodeLowCut)
+        {
+            const double a = std::min (std::max ((x + w / 2.0) / w, 0.0), 1.0);
+            W *= 0.5 * (1.0 - std::cos (kPi * a));
+        }
+        else if (n.type == NodeHighCut)
+        {
+            const double a = std::min (std::max ((x + w / 2.0) / w, 0.0), 1.0);
+            W *= 0.5 * (1.0 + std::cos (kPi * a));
+        }
+        else
+        {
+            const double s = w / 2.3548;
+            W *= 1.0 + ((double) n.amt / 100.0 - 1.0) * std::exp (-0.5 * (x / s) * (x / s));
+        }
+    }
+    return std::min (std::max (W, 0.0), 2.0);
+}
+
+//==============================================================================
+class Engine::Builder : public juce::Thread
+{
+public:
+    explicit Builder (Engine& e) : juce::Thread ("Tamer kernel builder"), engine (e) {}
+
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            engine.serviceKernels();
+            wait (30);
+        }
+    }
+
+private:
+    Engine& engine;
+};
+
+Engine::Engine() = default;
+
+Engine::~Engine()
+{
+    if (builder != nullptr)
+        builder->stopThread (4000);
+    builder.reset();
+    freeKernelSets();
+}
+
+void Engine::freeKernelSets()
+{
+    delete current.exchange (nullptr);
+    for (auto& r : retired)
+        delete r.first;
+    retired.clear();
+}
+
+void Engine::serviceKernels()
+{
+    const float q = requestedQ.load();
+    if (q != builtQ)
+    {
+        auto ks = makeKernels (grid, q);
+        KernelSet* old = current.exchange (ks.release(), std::memory_order_acq_rel);
+        builtQ = q;
+        if (old != nullptr)
+            retired.push_back ({ old, juce::Time::getMillisecondCounterHiRes() });
+    }
+
+    // the audio thread only touches a set during one frame (< 1 ms); keep retired ones for 1 s
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    for (auto it = retired.begin(); it != retired.end();)
+    {
+        if (now - it->second > 1000.0)
+        {
+            delete it->first;
+            it = retired.erase (it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+//==============================================================================
+void Engine::prepare (double sampleRate, int numChannels, const EngineParams& initial)
+{
+    if (builder != nullptr)
+        builder->stopThread (4000);
+    builder.reset();
+    freeKernelSets();
+
+    grid = makeGrid (sampleRate);
+    numCh = juce::jlimit (1, kMaxChannels, numChannels);
+
+    const int N = grid.N, H = grid.H, nb = grid.nb, G = grid.G;
+    jassert (G <= kMaxGrid);
+
+    int order = 0;
+    while ((1 << order) < N)
+        ++order;
+    fft = std::make_unique<juce::dsp::FFT> (order);
+    cepFft = std::make_unique<juce::dsp::FFT> (11);   // 2048
+
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        inFifo[c].assign ((size_t) H, 0.0f);
+        inBuf[c].assign ((size_t) N, 0.0f);
+        outAcc[c].assign ((size_t) N, 0.0f);
+        outFifo[c].assign ((size_t) H, 0.0f);
+        dryLine[c].assign ((size_t) N, 0.0f);
+        fftBuf[c].assign ((size_t) (2 * N), 0.0f);
+        P[c].assign ((size_t) nb, 0.0f);
+        Rown[c].assign ((size_t) G, 0.0f);
+        Rch[c].assign ((size_t) G, 0.0f);
+        own[c].s.assign ((size_t) nb, 0.0f);
+        own[c].r.assign ((size_t) G, 0.0f);
+    }
+    shared.s.assign ((size_t) nb, 0.0f);
+    shared.r.assign ((size_t) G, 0.0f);
+
+    for (auto* v : { &Pmean, &Rb })
+        v->assign ((size_t) nb, 0.0f);
+    for (auto* v : { &Pg, &tmpG, &Sn, &sw0, &Snf, &Sw, &Rs, &dispPg, &W, &floorDb })
+        v->assign ((size_t) G, 0.0f);
+
+    // harmonic guard (cepstrum) constants, as in tamer_dsp.harmonic_spacing
+    cepK = (int) (kHgFmax / grid.df);
+    LP.assign ((size_t) cepK, 0.0f);
+    taper.resize ((size_t) cepK);
+    for (int k = 0; k < cepK; ++k)
+    {
+        const double c = std::cos (0.5 * kPi * k / cepK);
+        taper[(size_t) k] = (float) (c * c);
+    }
+    cep.assign ((size_t) (2 * kCepN), 0.0f);
+    qmin = (int) std::floor (kCepN * grid.df / kHgF0Max);
+    qmax = std::min ((int) std::ceil (kCepN * grid.df / kHgF0Min), kCepN / 2 - 1);
+
+    params = initial;
+    requestedQ.store (initial.q);
+    current.store (makeKernels (grid, initial.q).release());
+    builtQ = initial.q;
+
+    updateCoefficients();
+    recomputeCurves();
+
+    sMix.reset (sampleRate, 0.02);
+    sGain.reset (sampleRate, 0.02);
+    sBypass.reset (sampleRate, 0.02);
+    sDelta.reset (sampleRate, 0.02);
+    sAuto.reset (sampleRate, 0.05);
+    sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, initial.mix) / 100.0f);
+    sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (initial.outputDb));
+    sBypass.setCurrentAndTargetValue (initial.bypass ? 1.0f : 0.0f);
+    sDelta.setCurrentAndTargetValue (initial.delta ? 1.0f : 0.0f);
+    sAuto.setCurrentAndTargetValue (initial.autoGain ? 1.0f : 0.0f);
+
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        kWeighting (sampleRate, agShelfD[c], agHpD[c]);
+        agShelfM[c] = agShelfD[c];
+        agHpM[c] = agHpD[c];
+    }
+    agA = 1.0 - std::exp (-(double) kAgBlock / (sampleRate * kAgTauS));
+
+    prepared = true;
+    reset();
+
+    builder = std::make_unique<Builder> (*this);
+    builder->startThread (juce::Thread::Priority::low);
+}
+
+void Engine::reset() noexcept
+{
+    if (! prepared)
+        return;
+
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        std::fill (inFifo[c].begin(), inFifo[c].end(), 0.0f);
+        std::fill (inBuf[c].begin(), inBuf[c].end(), 0.0f);
+        std::fill (outAcc[c].begin(), outAcc[c].end(), 0.0f);
+        std::fill (outFifo[c].begin(), outFifo[c].end(), 0.0f);
+        std::fill (dryLine[c].begin(), dryLine[c].end(), 0.0f);
+        std::fill (own[c].r.begin(), own[c].r.end(), 0.0f);
+        own[c].init = false;
+    }
+    std::fill (shared.r.begin(), shared.r.end(), 0.0f);
+    shared.init = false;
+    fifoPos = 0;
+    dryPos = 0;
+    resetAutoGain();
+}
+
+void Engine::resetAutoGain() noexcept
+{
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        agShelfD[c].reset();
+        agHpD[c].reset();
+        agShelfM[c].reset();
+        agHpM[c].reset();
+    }
+    agAccD = agAccM = agPD = agPM = 0.0;
+    agGain = 1.0;
+    agStep = 0.0;
+    agTgtDb = 0.0;
+    agCount = 0;
+    agValid = false;
+    agDisplayDb.store (0.0f);
+}
+
+void Engine::updateAutoGain() noexcept
+{
+    const double msD = agAccD / kAgBlock, msM = agAccM / kAgBlock;
+    agAccD = agAccM = 0.0;
+    agCount = 0;
+
+    if (-0.691 + 10.0 * std::log10 (msD + 1e-30) > kAgGateLufs)   // ignore silence / room tone
+    {
+        agPD += agA * (msD - agPD);
+        agPM += agA * (msM - agPM);
+        agValid = true;
+    }
+    if (agValid && agPM > 0.0)
+        agTgtDb = juce::jlimit (0.0, kAgMaxDb, 10.0 * std::log10 (agPD / agPM));
+
+    agStep = (std::pow (10.0, agTgtDb / 20.0) - agGain) / kAgBlock;
+    agDisplayDb.store ((float) (20.0 * std::log10 (agGain)));
+}
+
+void Engine::updateCoefficients() noexcept
+{
+    const double hopS = (double) grid.H / grid.fs;
+    aa = (float) (1.0 - std::exp (-hopS / std::max ((double) params.attack, 0.01) * 1000.0));
+    ar = (float) (1.0 - std::exp (-hopS / std::max ((double) params.release, 0.01) * 1000.0));
+    detA = (float) std::exp (-hopS / kDetTauMs * 1000.0);
+    T = thresholdFromSensitivity (params.sens);
+    depth = std::max (params.depth, 0.0f);
+}
+
+void Engine::recomputeCurves() noexcept
+{
+    for (int i = 0; i < grid.G; ++i)
+    {
+        const double f = grid.g[(size_t) i];
+        W[(size_t) i] = (float) nodeWeightAt (f, params.nodes, kNumNodes);
+        floorDb[(size_t) i] = (float) (params.thresh - params.slope * std::log2 (std::max (f, 20.0) / 1000.0));
+    }
+}
+
+void Engine::setParams (const EngineParams& p) noexcept
+{
+    bool coef = p.attack != params.attack || p.release != params.release
+             || p.sens != params.sens || p.depth != params.depth;
+    bool curves = p.thresh != params.thresh || p.slope != params.slope;
+    for (int i = 0; i < kNumNodes; ++i)
+        curves = curves || ! (p.nodes[i] == params.nodes[i]);
+
+    if (p.q != params.q)
+        requestedQ.store (p.q);
+
+    params = p;
+
+    if (coef)
+        updateCoefficients();
+    if (curves)
+        recomputeCurves();
+
+    sMix.setTargetValue (juce::jlimit (0.0f, 100.0f, p.mix) / 100.0f);
+    sGain.setTargetValue (juce::Decibels::decibelsToGain (p.outputDb));
+    sBypass.setTargetValue (p.bypass ? 1.0f : 0.0f);
+    sDelta.setTargetValue (p.delta ? 1.0f : 0.0f);
+    sAuto.setTargetValue (p.autoGain ? 1.0f : 0.0f);
+}
+
+//==============================================================================
+void Engine::process (float* const* ch, int numChannels, int numSamples) noexcept
+{
+    if (! prepared || numChannels <= 0)
+        return;
+
+    const int H = grid.H, N = grid.N;
+    const int nC = std::min (numChannels, numCh);
+    const bool stereo = numCh == 2;
+    const bool ms = params.midSide && stereo;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float a = ch[0][i];
+        const float b = stereo ? (nC > 1 ? ch[1][i] : a) : 0.0f;
+
+        float p0 = a, p1 = b;
+        if (ms)
+        {
+            p0 = 0.5f * (a + b);
+            p1 = 0.5f * (a - b);
+        }
+        inFifo[0][(size_t) fifoPos] = p0;
+        if (stereo)
+            inFifo[1][(size_t) fifoPos] = p1;
+
+        float w0 = outFifo[0][(size_t) fifoPos];
+        float w1 = stereo ? outFifo[1][(size_t) fifoPos] : 0.0f;
+        if (ms)
+        {
+            const float l = w0 + w1, r = w0 - w1;
+            w0 = l;
+            w1 = r;
+        }
+
+        const float d0 = dryLine[0][(size_t) dryPos];
+        const float d1 = stereo ? dryLine[1][(size_t) dryPos] : 0.0f;
+        dryLine[0][(size_t) dryPos] = a;
+        if (stereo)
+            dryLine[1][(size_t) dryPos] = b;
+        if (++dryPos == N)
+            dryPos = 0;
+
+        const float mix = sMix.getNextValue();
+        const float gain = sGain.getNextValue();
+        const float byp = sBypass.getNextValue();
+        const float del = sDelta.getNextValue();
+        const float autoBlend = sAuto.getNextValue();
+
+        const float m0 = (1.0f - mix) * d0 + mix * w0;
+        const float m1 = stereo ? (1.0f - mix) * d1 + mix * w1 : 0.0f;
+
+        // auto-gain estimator (always running, so switching it on is immediately right)
+        {
+            const double kd0 = agHpD[0].process (agShelfD[0].process ((double) d0));
+            const double km0 = agHpM[0].process (agShelfM[0].process ((double) m0));
+            agAccD += kd0 * kd0;
+            agAccM += km0 * km0;
+            if (stereo)
+            {
+                const double kd1 = agHpD[1].process (agShelfD[1].process ((double) d1));
+                const double km1 = agHpM[1].process (agShelfM[1].process ((double) m1));
+                agAccD += kd1 * kd1;
+                agAccM += km1 * km1;
+            }
+        }
+        const float agNow = (float) agGain;
+        agGain += agStep;
+        if (++agCount == kAgBlock)
+            updateAutoGain();
+        const float ag = 1.0f + (agNow - 1.0f) * autoBlend;
+
+        auto combine = [&] (float d, float w, float m) noexcept
+        {
+            const float normal = m * ag * gain;
+            const float removed = mix * (d - w) * gain;
+            const float o = normal + (removed - normal) * del;
+            return o + (d - o) * byp;
+        };
+
+        ch[0][i] = combine (d0, w0, m0);
+        if (nC > 1)
+            ch[1][i] = combine (d1, w1, m1);
+
+        if (++fifoPos == H)
+        {
+            fifoPos = 0;
+            processFrame();
+        }
+    }
+}
+
+void Engine::processFrame() noexcept
+{
+    const KernelSet* ks = current.load (std::memory_order_acquire);
+    if (ks == nullptr)
+        return;
+
+    const int N = grid.N, H = grid.H, nb = grid.nb, G = grid.G;
+    const float ps = (float) grid.pscale;
+
+    for (int c = 0; c < numCh; ++c)
+    {
+        float* ib = inBuf[c].data();
+        std::memmove (ib, ib + H, sizeof (float) * (size_t) (N - H));
+        std::memcpy (ib + (N - H), inFifo[c].data(), sizeof (float) * (size_t) H);
+
+        float* fb = fftBuf[c].data();
+        for (int k = 0; k < N; ++k)
+            fb[k] = ib[k] * grid.win[(size_t) k];
+        std::fill (fb + N, fb + 2 * N, 0.0f);
+        fft->performRealOnlyForwardTransform (fb, true);
+
+        float* Pc = P[c].data();
+        for (int k = 0; k < nb; ++k)
+        {
+            const float re = fb[2 * k], im = fb[2 * k + 1];
+            Pc[k] = (re * re + im * im) * ps;
+        }
+    }
+
+    if (numCh == 1)
+        std::copy (P[0].begin(), P[0].end(), Pmean.begin());
+    else
+        for (int k = 0; k < nb; ++k)
+            Pmean[(size_t) k] = 0.5f * (P[0][(size_t) k] + P[1][(size_t) k]);
+
+    detect (shared, Pmean.data(), Rs.data(), *ks);
+    std::copy (Pg.begin(), Pg.end(), dispPg.begin());
+
+    const float link = juce::jlimit (0.0f, 100.0f, params.link) / 100.0f;
+    const bool useOwn = numCh == 2 && link < 1.0f;
+
+    for (int c = 0; c < numCh; ++c)
+    {
+        if (useOwn)
+        {
+            detect (own[c], P[c].data(), Rown[c].data(), *ks);
+            for (int i = 0; i < G; ++i)
+                Rch[c][(size_t) i] = link * Rs[(size_t) i] + (1.0f - link) * Rown[c][(size_t) i];
+        }
+        else
+        {
+            std::copy (Rs.begin(), Rs.end(), Rch[c].begin());
+        }
+    }
+
+    constexpr float dbToNep = 0.11512925464970229f;   // ln(10) / 20
+    for (int c = 0; c < numCh; ++c)
+    {
+        grid.B.mul (Rch[c].data(), Rb.data());
+        float* fb = fftBuf[c].data();
+        for (int k = 0; k < nb; ++k)
+        {
+            const float g = std::exp (-Rb[(size_t) k] * dbToNep);
+            fb[2 * k] *= g;
+            fb[2 * k + 1] *= g;
+        }
+        fft->performRealOnlyInverseTransform (fb);
+
+        float* acc = outAcc[c].data();
+        for (int k = 0; k < N; ++k)
+            acc[k] += fb[k] * grid.win[(size_t) k];
+        for (int k = 0; k < H; ++k)
+            outFifo[c][(size_t) k] = acc[k] * kOlaNorm;
+        std::memmove (acc, acc + H, sizeof (float) * (size_t) (N - H));
+        std::fill (acc + (N - H), acc + N, 0.0f);
+    }
+
+    auto& f = disp.writeSlot();
+    f.G = G;
+    for (int i = 0; i < G; ++i)
+    {
+        f.freq[i] = (float) grid.g[(size_t) i];
+        f.specDb[i] = 10.0f * std::log10 (dispPg[(size_t) i] + kEps);
+        float r = Rch[0][(size_t) i];
+        if (numCh == 2)
+            r = 0.5f * (r + Rch[1][(size_t) i]);
+        f.redDb[i] = r;
+    }
+    disp.publish();
+}
+
+int Engine::bankIndex (const float* Pin, const KernelSet& ks) noexcept
+{
+    const int K = cepK;
+    double sum = 0.0;
+    for (int k = 0; k < K; ++k)
+    {
+        const float v = std::log (Pin[k + 1] + 1e-12f);
+        LP[(size_t) k] = v;
+        sum += v;
+    }
+    const float mean = (float) (sum / K);
+
+    std::fill (cep.begin(), cep.end(), 0.0f);
+    for (int k = 0; k < K; ++k)
+        cep[(size_t) (2 * k)] = (LP[(size_t) k] - mean) * taper[(size_t) k];
+    cepFft->performRealOnlyInverseTransform (cep.data());
+
+    int best = qmin;
+    float pk = cep[(size_t) qmin];
+    for (int q = qmin + 1; q <= qmax; ++q)
+    {
+        if (cep[(size_t) q] > pk)
+        {
+            pk = cep[(size_t) q];
+            best = q;
+        }
+    }
+
+    float need = 0.0f;
+    if (pk > kHgThr)
+        need = kHgK * (float) (kCepN * grid.df / (double) std::max (best, 1));
+
+    const int nBank = (int) ks.sigBank.size();
+    int idx = 0;
+    while (idx < nBank && ks.sigBank[(size_t) idx] < (double) need)
+        ++idx;
+    return std::min (idx, nBank - 1);
+}
+
+void Engine::detect (Detector& d, const float* Pin, float* Rout, const KernelSet& ks) noexcept
+{
+    const int nb = grid.nb, G = grid.G;
+
+    if (! d.init)
+    {
+        std::copy (Pin, Pin + nb, d.s.begin());
+        d.init = true;
+    }
+    else
+    {
+        for (int k = 0; k < nb; ++k)
+            d.s[(size_t) k] = detA * d.s[(size_t) k] + (1.0f - detA) * Pin[k];
+    }
+
+    const int b = bankIndex (Pin, ks);
+
+    grid.A.mul (d.s.data(), Pg.data());
+    ks.Kn[(size_t) b].mul (Pg.data(), tmpG.data());
+    for (int i = 0; i < G; ++i)
+        Sn[(size_t) i] = 10.0f * std::log10 (tmpG[(size_t) i] + kEps);
+    ks.Kw[(size_t) b].mul (Sn.data(), sw0.data());
+    for (int i = 0; i < G; ++i)
+        Snf[(size_t) i] = std::max (Sn[(size_t) i], sw0[(size_t) i] - kValleyDb);
+    ks.Kw[(size_t) b].mul (Snf.data(), Sw.data());
+
+    for (int i = 0; i < G; ++i)
+    {
+        const float E = Sn[(size_t) i] - Sw[(size_t) i];
+        const float Epos = std::max (E, 0.0f);
+        const float u = juce::jlimit (0.0f, 1.0f, (E - T) / kRampDb);
+        float R = std::min (depth * u * u * (3.0f - 2.0f * u), Epos);
+        float fl = juce::jlimit (0.0f, 1.0f, (Sn[(size_t) i] - floorDb[(size_t) i]) / kFloorRampDb);
+        fl = fl * fl * (3.0f - 2.0f * fl);
+        R = std::min (R * W[(size_t) i] * fl, Epos);
+
+        float& r = d.r[(size_t) i];
+        r += (R - r) * (R > r ? aa : ar);
+        Rout[i] = r;
+    }
+}
+
+bool Engine::fetchDisplay (DisplayFrame& out) noexcept
+{
+    if (! disp.fetch())
+        return false;
+    out = disp.readSlot();
+    return true;
+}
+
+} // namespace tamer

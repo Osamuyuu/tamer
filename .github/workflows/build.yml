@@ -1,0 +1,120 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # publish release assets on version tags
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (reference model / tests)
+        run: python -m pip install numpy scipy soundfile
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -S . -B build -G Xcode
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Install plug-ins for the tests
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+          cp -R build/Tamer_artefacts/Release/AU/Tamer.component ~/Library/Audio/Plug-Ins/Components/
+          cp -R build/Tamer_artefacts/Release/VST3/Tamer.vst3 ~/Library/Audio/Plug-Ins/VST3/
+          killall -9 AudioComponentRegistrar || true
+          sleep 2
+          lipo -info build/Tamer_artefacts/Release/VST3/Tamer.vst3/Contents/MacOS/Tamer
+
+      - name: Apple Audio Unit validation (auval)
+        run: auval -v aufx Tmr1 Rply
+
+      - name: Audio parity, VST3 (plug-in vs Python reference)
+        run: python tests/ci_parity.py build/TamerHost_artefacts/Release/TamerHost build/Tamer_artefacts/Release/VST3/Tamer.vst3 work_vst3
+
+      - name: Audio parity, AU (plug-in vs Python reference)
+        run: python tests/ci_parity.py build/TamerHost_artefacts/Release/TamerHost ~/Library/Audio/Plug-Ins/Components/Tamer.component work_au
+
+      - name: UI snapshot and interaction test
+        continue-on-error: true
+        run: build/TamerUiShot_artefacts/Release/TamerUiShot work_vst3/voice_s44.wav ui_mac 4
+
+      - name: Package
+        run: |
+          mkdir -p dist/Tamer-mac
+          cp -R build/Tamer_artefacts/Release/VST3/Tamer.vst3 build/Tamer_artefacts/Release/AU/Tamer.component dist/Tamer-mac/
+          codesign --force --deep --sign - dist/Tamer-mac/Tamer.vst3
+          codesign --force --deep --sign - dist/Tamer-mac/Tamer.component
+          cp packaging/mac/install.command packaging/mac/uninstall.command packaging/mac/*.txt dist/Tamer-mac/
+          chmod +x dist/Tamer-mac/*.command
+          cd dist && ditto -c -k --sequesterRsrc --keepParent Tamer-mac Tamer-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tamer-mac
+          path: dist/Tamer-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-mac
+          path: ui_mac_*.png
+          if-no-files-found: ignore
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Tamer-mac.zip
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (reference model / tests)
+        run: python -m pip install numpy scipy soundfile
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Audio parity, VST3 (plug-in vs Python reference)
+        run: python tests/ci_parity.py build/TamerHost_artefacts/Release/TamerHost.exe build/Tamer_artefacts/Release/VST3/Tamer.vst3 work_vst3
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Tamer-windows | Out-Null
+          Copy-Item -Recurse build/Tamer_artefacts/Release/VST3/Tamer.vst3 dist/Tamer-windows/
+          Copy-Item packaging/windows/* dist/Tamer-windows/
+          Compress-Archive -Path dist/Tamer-windows -DestinationPath dist/Tamer-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tamer-windows
+          path: dist/Tamer-windows.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Tamer-windows.zip

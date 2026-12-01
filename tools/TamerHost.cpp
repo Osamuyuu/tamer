@@ -1,0 +1,218 @@
+// Test host: loads the built VST3 through JUCE's VST3 hosting, sets parameters by name,
+// processes a WAV with fixed or random block sizes, writes a float WAV, optional state round trip.
+// usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state]
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <cmath>
+#include <iostream>
+#include <random>
+
+using namespace juce;
+
+static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+int main (int argc, char* argv[])
+{
+    ScopedJuceInitialiser_GUI init;
+    if (argc < 4)
+    {
+        say ("usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state]");
+        return 1;
+    }
+
+    const String pluginPath (argv[1]), inPath (argv[2]), outPath (argv[3]);
+    StringArray args;
+    for (int i = 4; i < argc; ++i)
+        args.add (argv[i]);
+    int block = 512;
+    bool randomBlocks = false, stateTest = false, stressQ = false;
+    StringPairArray params;
+    for (int i = 4; i < argc; ++i)
+    {
+        const String a (argv[i]);
+        if (a == "--block" && i + 1 < argc)  block = String (argv[++i]).getIntValue();
+        else if (a == "--random")            randomBlocks = true;
+        else if (a == "--state")             stateTest = true;
+        else if (a == "--stressq")           stressQ = true;
+        else if (a.contains ("="))           params.set (a.upToFirstOccurrenceOf ("=", false, false),
+                                                         a.fromFirstOccurrenceOf ("=", false, false));
+    }
+
+    AudioFormatManager afm;
+    afm.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> reader (afm.createReaderFor (File (inPath)));
+    if (reader == nullptr) { say ("cannot read " + inPath); return 2; }
+    const int nCh = (int) reader->numChannels;
+    const double sr = reader->sampleRate;
+    const int len = (int) reader->lengthInSamples;
+    AudioBuffer<float> in (nCh, len);
+    reader->read (&in, 0, len, 0, true, true);
+
+    AudioPluginFormatManager pfm;
+    addDefaultFormatsToManager (pfm);
+    OwnedArray<PluginDescription> types;
+    for (auto* f : pfm.getFormats())   // VST3 (.vst3) or, on macOS, AudioUnit (.component)
+        if (f->fileMightContainThisPluginType (pluginPath))
+            f->findAllTypesForFile (types, pluginPath);
+    if (types.isEmpty()) { say ("SCAN FAILED"); return 3; }
+    say ("format: " + types[0]->pluginFormatName);
+
+    String err;
+    auto inst = pfm.createPluginInstance (*types[0], sr, block, err);
+    if (inst == nullptr) { say ("CREATE FAILED: " + err); return 4; }
+    say ("loaded: " + inst->getName() + " | vendor " + types[0]->manufacturerName + " | version " + types[0]->version
+         + " | category " + types[0]->category);
+
+    AudioProcessor::BusesLayout layout;
+    const auto set = nCh == 1 ? AudioChannelSet::mono() : AudioChannelSet::stereo();
+    layout.inputBuses.add (set);
+    layout.outputBuses.add (set);
+    if (! inst->setBusesLayout (layout)) { say ("LAYOUT FAILED for " + String (nCh) + " ch"); return 5; }
+
+    say ("parameters: " + String (inst->getParameters().size()));
+    for (auto* p : inst->getParameters())
+    {
+        const String name = p->getName (100);
+        if (params.containsKey (name))
+        {
+            // "Name=@0.123" sets the normalised value directly (format independent, used by CI),
+            // "Name=Value" goes through the plug-in's own text parser
+            const String v = params[name];
+            p->setValueNotifyingHost (v.startsWithChar ('@') ? v.substring (1).getFloatValue() : p->getValueForText (v));
+            say ("  set " + name + " -> " + p->getCurrentValueAsText());
+        }
+    }
+
+    inst->setNonRealtime (true);
+    inst->prepareToPlay (sr, block);
+    {
+        // VST3 parameter changes reach the processor with the next process call:
+        // run one silent block, then prepare again so processing starts from the final settings.
+        AudioBuffer<float> silent (nCh, block);
+        silent.clear();
+        MidiBuffer m;
+        inst->processBlock (silent, m);
+        inst->prepareToPlay (sr, block);
+    }
+    say ("latency: " + String (inst->getLatencySamples()) + " samples @ " + String (sr) + " Hz, "
+         + String (nCh) + " ch, block " + String (block) + (randomBlocks ? " (random sizes)" : ""));
+
+    AudioBuffer<float> out (nCh, len), buf (nCh, block);
+    MidiBuffer midi;
+    std::mt19937 rng (1234);
+    AudioProcessorParameter* qParam = nullptr;
+    for (auto* p : inst->getParameters())
+        if (p->getName (100) == "Q")
+            qParam = p;
+    int blockCount = 0, qChanges = 0;
+    const double t0 = Time::getMillisecondCounterHiRes();
+    for (int pos = 0; pos < len;)
+    {
+        if (stressQ && qParam != nullptr && (blockCount++ % 7) == 0)
+        {
+            // hammer the background kernel rebuild while audio keeps running
+            qParam->setValueNotifyingHost ((float) (rng() % 1001) / 1000.0f);
+            ++qChanges;
+            if ((qChanges % 5) == 0)
+                Thread::sleep (1);
+        }
+        int n = randomBlocks ? (int) (rng() % (uint32) block) + 1 : block;
+        n = jmin (n, len - pos);
+        buf.setSize (nCh, n, false, false, true);
+        for (int c = 0; c < nCh; ++c)
+            buf.copyFrom (c, 0, in, c, pos, n);
+        inst->processBlock (buf, midi);
+        for (int c = 0; c < nCh; ++c)
+            out.copyFrom (c, pos, buf, c, 0, n);
+        pos += n;
+    }
+    const double ms = Time::getMillisecondCounterHiRes() - t0;
+    say ("processed " + String (len / sr, 2) + " s in " + String (ms, 1) + " ms  (" + String (len / sr * 1000.0 / ms, 1)
+         + "x realtime)" + (stressQ ? ", Q changed " + String (qChanges) + " times" : String()));
+    int nonFinite = 0;
+    float peakIn = 0.0f, peakOut = 0.0f;
+    for (int c = 0; c < nCh; ++c)
+    {
+        for (int i = 0; i < len; ++i)
+        {
+            const float v = out.getSample (c, i);
+            if (! std::isfinite (v)) ++nonFinite;
+            else peakOut = jmax (peakOut, std::abs (v));
+            peakIn = jmax (peakIn, std::abs (in.getSample (c, i)));
+        }
+    }
+    say ("check: non-finite samples " + String (nonFinite) + ", peak in " + String (Decibels::gainToDecibels (peakIn), 2)
+         + " dBFS, peak out " + String (Decibels::gainToDecibels (peakOut), 2) + " dBFS");
+
+    File outFile (outPath);
+    outFile.deleteFile();
+    std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (outFile);
+    WavAudioFormat wav;
+    auto writer = wav.createWriterFor (os, AudioFormatWriterOptions{}.withSampleRate (sr)
+                                                                     .withNumChannels (nCh)
+                                                                     .withBitsPerSample (32)
+                                                                     .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
+    if (writer == nullptr) { say ("cannot write " + outPath); return 6; }
+    writer->writeFromAudioSampleBuffer (out, 0, len);
+    writer.reset();
+
+    if (args.contains ("--editor"))
+    {
+        // open the plug-in's own editor inside a host window placed off-screen, keep audio running, then close
+        if (auto* ed = inst->createEditorIfNeeded())
+        {
+            auto* win = new DocumentWindow ("Tamer editor test", Colours::black, 0);
+            win->setUsingNativeTitleBar (true);
+            win->setContentOwned (ed, true);
+            win->setTopLeftPosition (-6000, -6000);
+            win->setVisible (true);
+            AudioBuffer<float> b2 (nCh, block);
+            MidiBuffer m2;
+            const double tEnd = Time::getMillisecondCounterHiRes() + 1500.0;
+            int pos2 = 0;
+            while (Time::getMillisecondCounterHiRes() < tEnd)
+            {
+                for (int c = 0; c < nCh; ++c)
+                    b2.copyFrom (c, 0, in, c, pos2, block);
+                inst->processBlock (b2, m2);
+                pos2 = (pos2 + block) % jmax (1, len - block);
+                MessageManager::getInstance()->runDispatchLoopUntil (10);
+            }
+            say ("editor: opened " + String (ed->getWidth()) + "x" + String (ed->getHeight()) + ", ran 1.5 s with audio, closing");
+            delete win;
+            MessageManager::getInstance()->runDispatchLoopUntil (100);
+            say ("editor: closed OK");
+        }
+        else
+        {
+            say ("editor: createEditorIfNeeded returned null");
+        }
+    }
+
+    if (stateTest)
+    {
+        MemoryBlock mb;
+        inst->getStateInformation (mb);
+        auto inst2 = pfm.createPluginInstance (*types[0], sr, block, err);
+        if (inst2 == nullptr) { say ("CREATE #2 FAILED: " + err); return 7; }
+        inst2->setStateInformation (mb.getData(), (int) mb.getSize());
+        int mism = 0;
+        const auto& pa = inst->getParameters();
+        const auto& pb = inst2->getParameters();
+        for (int i = 0; i < jmin (pa.size(), pb.size()); ++i)
+        {
+            if (std::abs (pa[i]->getValue() - pb[i]->getValue()) > 1e-6f)
+            {
+                ++mism;
+                say ("  state mismatch: " + pa[i]->getName (100) + " " + pa[i]->getCurrentValueAsText()
+                     + " vs " + pb[i]->getCurrentValueAsText());
+            }
+        }
+        say ("state round trip: " + String (pa.size()) + " params, " + String (mism) + " mismatches, "
+             + String ((int) mb.getSize()) + " bytes");
+    }
+
+    inst->releaseResources();
+    return 0;
+}
