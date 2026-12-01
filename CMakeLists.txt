@@ -86,6 +86,8 @@ if(TAMER_BUILD_TOOLS)
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     if(APPLE)
         target_compile_definitions(TamerHost PRIVATE JUCE_PLUGINHOST_AU=1)
+        # AU hosting uses AUGenericView (CoreAudioKit), not linked automatically for a console app
+        target_link_libraries(TamerHost PRIVATE "-framework CoreAudioKit")
     endif()
     target_link_libraries(TamerHost PRIVATE juce::juce_audio_processors juce::juce_audio_formats
                           PUBLIC juce::juce_recommended_config_flags)
