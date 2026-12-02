@@ -65,7 +65,6 @@ int main (int argc, char* argv[])
         scIn.clear();
         scReader->read (&scIn, 0, (int) jmin<int64> (scReader->lengthInSamples, (int64) len), 0, true, nSc > 1);
     }
-    const int nBuf = nCh + nSc;   // main input channels first, then the sidechain bus
 
     AudioPluginFormatManager pfm;
     addDefaultFormatsToManager (pfm);
@@ -90,7 +89,25 @@ int main (int argc, char* argv[])
         layout.inputBuses.add (nSc == 0 ? AudioChannelSet::disabled()
                                         : (nSc == 1 ? AudioChannelSet::mono() : AudioChannelSet::stereo()));
     else if (nSc > 0) { say ("plug-in has no sidechain bus"); return 5; }
-    if (! inst->setBusesLayout (layout)) { say ("LAYOUT FAILED for " + String (nCh) + " ch, sidechain " + String (nSc)); return 5; }
+    if (! inst->setBusesLayout (layout))
+    {
+        // Audio Units cannot switch an input bus off: keep the sidechain bus on and feed it silence,
+        // which is what an unconnected sidechain is for the plug-in anyway
+        bool ok = false;
+        if (nSc == 0 && inst->getBusCount (true) > 1)
+        {
+            layout.inputBuses.getReference (1) = set;
+            if ((ok = inst->setBusesLayout (layout)))
+            {
+                nSc = set.size();
+                scIn.setSize (nSc, len);
+                scIn.clear();
+                say ("sidechain bus cannot be switched off in this format: feeding it silence");
+            }
+        }
+        if (! ok) { say ("LAYOUT FAILED for " + String (nCh) + " ch, sidechain " + String (nSc)); return 5; }
+    }
+    const int nBuf = nCh + nSc;   // main input channels first, then the sidechain bus
 
     say ("parameters: " + String (inst->getParameters().size()));
     for (auto* p : inst->getParameters())
