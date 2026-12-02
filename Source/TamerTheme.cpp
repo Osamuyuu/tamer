@@ -7,7 +7,7 @@ namespace tamer
 
 namespace
 {
-    std::atomic<int> gTheme { (int) ThemeId::Dark };
+    std::atomic<int> gTheme { (int) ThemeId::Sakura };
 
     juce::File& settingsFileOverride()
     {
@@ -29,7 +29,7 @@ namespace
 
     juce::Colour c (juce::uint32 argb) { return juce::Colour (argb); }
 
-    // The original Tamer look (unchanged).
+    // The original Tamer look; the alternative to Sakura since 1.3.1.
     Palette makeDark()
     {
         Palette p;
@@ -82,8 +82,8 @@ namespace
         return p;
     }
 
-    // White and cherry-blossom pink. Functional colours keep their meaning (gold threshold,
-    // green gain reduction) but are deepened so they read on a light background.
+    // White and cherry-blossom pink, the default since 1.3.1. Functional colours keep their meaning
+    // (gold threshold, green gain reduction) but are deepened so they read on a light background.
     Palette makeSakura()
     {
         Palette p;
@@ -176,9 +176,9 @@ ThemeId ThemeManager::loadSaved()
 {
     const auto file = getSettingsFile();
     if (! file.existsAsFile())
-        return ThemeId::Dark;
+        return ThemeId::Sakura;
     juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("theme") == themeName (ThemeId::Sakura) ? ThemeId::Sakura : ThemeId::Dark;
+    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
 }
 
 ThemeManager::ThemeManager()

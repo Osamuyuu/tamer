@@ -383,17 +383,17 @@ juce::PopupMenu TamerAudioProcessorEditor::createSettingsMenu() const
     const auto cur = currentTheme();
     juce::PopupMenu m;
     m.addSectionHeader ("Theme");
-    m.addItem (1, "Dark", true, cur == ThemeId::Dark);
-    m.addItem (2, "Sakura", true, cur == ThemeId::Sakura);
+    m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
+    m.addItem (2, "Dark", true, cur == ThemeId::Dark);
     return m;
 }
 
 void TamerAudioProcessorEditor::settingsMenuChosen (int result)
 {
     if (result == 1)
-        theme->setTheme (ThemeId::Dark);
-    else if (result == 2)
         theme->setTheme (ThemeId::Sakura);
+    else if (result == 2)
+        theme->setTheme (ThemeId::Dark);
 }
 
 void TamerAudioProcessorEditor::showSettingsMenu()

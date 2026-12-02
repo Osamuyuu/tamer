@@ -53,7 +53,7 @@ public:
 
     void setTheme (ThemeId);
 
-    static ThemeId loadSaved();        // Dark when nothing (valid) is saved
+    static ThemeId loadSaved();        // Sakura unless Dark was picked
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 

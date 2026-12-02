@@ -1,7 +1,7 @@
 # Tamer — dynamic resonance suppressor (VST3 / AU)
 
 ![Tamer](docs/screenshot.png)
-![Tamer, Sakura theme](docs/screenshot_sakura.png)
+![Tamer, Dark theme](docs/screenshot_dark.png)
 
 **Tamer** finds resonances that stick out of the spectrum *at that moment* (harshness, ringing, sibilance)
 and turns down only those, only while they stick out. It was tuned on close-miked voice recordings,
@@ -44,7 +44,7 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | Delta / Bypass | listen to what is removed / latency-compensated bypass |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
 | A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`) |
-| Themes | Dark or Sakura (white & pink) from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
+| Themes | Sakura (white & pink, the default) or Dark from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
 
 ## How it works
 

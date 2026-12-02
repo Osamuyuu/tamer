@@ -490,7 +490,7 @@ int main (int argc, char* argv[])
         }
     }
 
-    // 14) themes (gear menu): Dark by default, a switch reaches every open Tamer window, the choice is saved
+    // 14) themes (gear menu): Sakura by default, a switch reaches every open Tamer window, the choice is saved
     {
         using tamer::ThemeId;
         auto sameColour = [] (Colour a, Colour b)
@@ -580,14 +580,14 @@ int main (int argc, char* argv[])
         ed->setSize (1120, 680);
         settle();
         auto* ted = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
-        check1 ("theme: Dark when nothing is saved", tamer::currentTheme() == ThemeId::Dark);
-        check1 ("theme: window drawn in Dark", drawnIn (*ed, ThemeId::Dark) > 0.5f);
+        check1 ("theme: Sakura when nothing is saved", tamer::currentTheme() == ThemeId::Sakura);
+        check1 ("theme: window drawn in Sakura", drawnIn (*ed, ThemeId::Sakura) > 0.5f);
         check1 ("theme: gear button at the top right, overlaps nothing (1120 px)", gearPlacedOk (*ed) > 0.5f);
         say ("    menu: " + menuText (*ted));
-        check1 ("theme: menu Theme / Dark (ticked) / Sakura", menuText (*ted) == "#Theme|Dark*|Sakura|");
+        check1 ("theme: menu Theme / Sakura (ticked) / Dark", menuText (*ted) == "#Theme|Sakura*|Dark|");
         {
             const auto m = ted->createSettingsMenu();
-            saveImage (renderMenu (m, ed->getLookAndFeel(), 2), File (prefix + "_menu_dark.png"));
+            saveImage (renderMenu (m, ed->getLookAndFeel(), 2), File (prefix + "_menu_sakura.png"));
         }
         snapshotEditing ("");
 
@@ -601,27 +601,27 @@ int main (int argc, char* argv[])
         check1 ("theme: gear button overlaps nothing at the minimum size (900 px)", gearPlacedOk (*ed2) > 0.5f);
         savePng (*ed2, File (prefix + "_min.png"));
 
-        ted->settingsMenuChosen (2);   // "Sakura" picked in window 1
+        ted->settingsMenuChosen (2);   // "Dark" picked in window 1
         settle();
-        check1 ("theme: Sakura in window 1", drawnIn (*ed, ThemeId::Sakura) > 0.5f);
-        check1 ("theme: Sakura in window 2 (other instance)", drawnIn (*ed2, ThemeId::Sakura) > 0.5f);
-        check1 ("theme: choice saved", tamer::ThemeManager::loadSaved() == ThemeId::Sakura);
-        check1 ("theme: menu ticks Sakura", menuText (*ted) == "#Theme|Dark|Sakura*|");
+        check1 ("theme: Dark in window 1", drawnIn (*ed, ThemeId::Dark) > 0.5f);
+        check1 ("theme: Dark in window 2 (other instance)", drawnIn (*ed2, ThemeId::Dark) > 0.5f);
+        check1 ("theme: choice saved", tamer::ThemeManager::loadSaved() == ThemeId::Dark);
+        check1 ("theme: menu ticks Dark", menuText (*ted) == "#Theme|Sakura|Dark*|");
         {
             const auto m = ted->createSettingsMenu();
-            saveImage (renderMenu (m, ed->getLookAndFeel(), 1), File (prefix + "_menu_sakura.png"));
+            saveImage (renderMenu (m, ed->getLookAndFeel(), 1), File (prefix + "_menu_dark.png"));
         }
-        savePng (*ed2, File (prefix + "_sakura_min.png"));
+        savePng (*ed2, File (prefix + "_dark_min.png"));
         ed2.reset();
         proc2.reset();
-        snapshotEditing ("_sakura");
+        snapshotEditing ("_dark");
 
-        // Sakura screenshots of the same states as the Dark ones
+        // Dark screenshots of the same states as the Sakura ones
         proc->presets.load (0);
         settle();
         runAudio (0, len);
         settle();
-        savePng (*ed, File (prefix + "_sakura_default.png"));
+        savePng (*ed, File (prefix + "_dark_default.png"));
         setP ("n2_on", 1.0f);
         setP ("n2_freq", 3500.0f);
         setP ("n2_amt", 170.0f);
@@ -631,10 +631,10 @@ int main (int argc, char* argv[])
         setP ("thresh", -60.0f);
         runAudio (0, len);
         settle();
-        savePng (*ed, File (prefix + "_sakura_edited.png"));
+        savePng (*ed, File (prefix + "_dark_edited.png"));
         ed->setSize (1500, 860);
         settle();
-        savePng (*ed, File (prefix + "_sakura_large.png"));
+        savePng (*ed, File (prefix + "_dark_large.png"));
         ed->setSize (1120, 680);
         proc->presets.load (0);
         auto* ag = proc->apvts.getParameter ("autogain");
@@ -642,18 +642,18 @@ int main (int argc, char* argv[])
         settle();
         runAudio (0, len);
         settle();
-        savePng (*ed, File (prefix + "_sakura_autogain.png"));
+        savePng (*ed, File (prefix + "_dark_autogain.png"));
         ag->setValueNotifyingHost (0.0f);
         settle();
         for (auto* id : { "delta", "bypass" })
             proc->apvts.getParameter (id)->setValueNotifyingHost (1.0f);
         settle();
-        savePng (*ed, File (prefix + "_sakura_buttons.png"));
+        savePng (*ed, File (prefix + "_dark_buttons.png"));
         for (auto* id : { "delta", "bypass" })
             proc->apvts.getParameter (id)->setValueNotifyingHost (0.0f);
         settle();
 
-        // Sakura: sensitivity curve being edited + the sidechain warning
+        // Dark: sensitivity curve being edited + the sidechain warning
         if (auto* v = findView())
         {
             setP ("s0_freq", 3150.0f);
@@ -667,7 +667,7 @@ int main (int argc, char* argv[])
             proc->apvts.getParameter ("sc")->setValueNotifyingHost (1.0f);
             runAudio (0, len);
             settle();
-            savePng (*ed, File (prefix + "_sakura_sens_sc.png"));
+            savePng (*ed, File (prefix + "_dark_sens_sc.png"));
             v->setCurve (SpectrumView::Curve::Amount);
             proc->apvts.getParameter ("sc")->setValueNotifyingHost (0.0f);
             proc->presets.load (0);
@@ -692,20 +692,20 @@ int main (int argc, char* argv[])
             ed->setSize (1120, 680);
             settle();
         };
-        writeSaved ("Dark");   // as if an earlier session had saved Dark
-        reopen();
-        check1 ("theme: reopened window follows the saved choice (Dark)",
-                tamer::currentTheme() == ThemeId::Dark && drawnIn (*ed, ThemeId::Dark) > 0.5f);
-        writeSaved ("Sakura");
+        writeSaved ("Sakura");   // as if an earlier session had saved Sakura
         reopen();
         check1 ("theme: reopened window follows the saved choice (Sakura)",
                 tamer::currentTheme() == ThemeId::Sakura && drawnIn (*ed, ThemeId::Sakura) > 0.5f);
+        writeSaved ("Dark");
+        reopen();
+        check1 ("theme: reopened window follows the saved choice (Dark)",
+                tamer::currentTheme() == ThemeId::Dark && drawnIn (*ed, ThemeId::Dark) > 0.5f);
 
-        // a damaged or unknown setting falls back to Dark
+        // a damaged or unknown setting falls back to the default, Sakura
         settingsFile.replaceWithText ("not a settings file");
-        check1 ("theme: damaged settings file -> Dark", tamer::ThemeManager::loadSaved() == ThemeId::Dark);
+        check1 ("theme: damaged settings file -> Sakura", tamer::ThemeManager::loadSaved() == ThemeId::Sakura);
         writeSaved ("Purple");
-        check1 ("theme: unknown theme name -> Dark", tamer::ThemeManager::loadSaved() == ThemeId::Dark);
+        check1 ("theme: unknown theme name -> Sakura", tamer::ThemeManager::loadSaved() == ThemeId::Sakura);
 
         // the theme is a per-computer preference: it is not saved into the plug-in state (projects)
         {
@@ -716,12 +716,12 @@ int main (int argc, char* argv[])
                     bytes.find ("Sakura") == std::string::npos && bytes.find ("theme") == std::string::npos);
         }
 
-        // back to Dark through the menu
+        // back to Sakura through the menu
         if (auto* t = dynamic_cast<TamerAudioProcessorEditor*> (ed.get()))
             t->settingsMenuChosen (1);
         settle();
-        check1 ("theme: back to Dark", drawnIn (*ed, ThemeId::Dark) > 0.5f);
-        check1 ("theme: Dark saved", tamer::ThemeManager::loadSaved() == ThemeId::Dark);
+        check1 ("theme: back to Sakura", drawnIn (*ed, ThemeId::Sakura) > 0.5f);
+        check1 ("theme: Sakura saved", tamer::ThemeManager::loadSaved() == ThemeId::Sakura);
     }
 
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
