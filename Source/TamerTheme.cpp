@@ -82,8 +82,8 @@ namespace
         return p;
     }
 
-    // White and cherry-blossom pink, the default since 1.3.1. Functional colours keep their meaning
-    // (gold threshold, green gain reduction) but are deepened so they read on a light background.
+    // White and cherry-blossom pink, the default since 1.3.1. The threshold stays gold as in Dark; the gain reduction
+    // is sky blue (green in Dark) and the sensitivity curve violet, deepened so they read on a light background.
     Palette makeSakura()
     {
         Palette p;
@@ -114,10 +114,10 @@ namespace
         p.editorBg = c (0xffffffff);
         p.thresh = c (0xffe2a71e);
         p.threshText = c (0xffa7720b);
-        p.reduction = c (0xff45a776);
-        p.reductionText = c (0xff2f8058);
+        p.reduction = c (0xff5aaee6);       // sky blue
+        p.reductionText = c (0xff2476b3);   // deeper sky blue for the small GR labels
         p.curve = c (0xff8c4766);
-        p.sensCurve = c (0xff2b8fa3);
+        p.sensCurve = c (0xff7a5cc8);       // violet: stays clear of the sky-blue reduction
         p.spectrumTop = c (0xb8f29cb7);
         p.spectrumBottom = c (0x4cf9c8d7);
         p.nodeRing = c (0xff8c4766);
