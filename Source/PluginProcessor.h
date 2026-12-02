@@ -50,7 +50,11 @@ public:
     tamer::PresetManager presets;
 
     std::atomic<float> inPeak[2] {}, outPeak[2] {};
+    std::atomic<float> scPeak { 0.0f };        // sidechain peak since the editor last read it
+    std::atomic<int> scChannels { 0 };         // channels the host currently feeds to the sidechain bus
+    std::atomic<int> scBlocks { 0 };           // processed blocks (lets the editor tell "no audio running")
     int uiWidth = 1120, uiHeight = 680;
+    int uiCurveMode = 0;                       // editor: which curve is being edited (0 amount, 1 sensitivity)
 
 private:
     struct NodeRaw
@@ -76,7 +80,10 @@ private:
     std::atomic<float>* rawBypass = nullptr;
     std::atomic<float>* rawStMode = nullptr;
     std::atomic<float>* rawAutoGain = nullptr;
+    std::atomic<float>* rawSidechain = nullptr;
+    std::atomic<float>* rawScListen = nullptr;
     NodeRaw rawNodes[tamer::kNumNodes];
+    NodeRaw rawSensNodes[tamer::kNumSensNodes];
 
     juce::ValueTree abSlot[2];
     int abActive = 0;

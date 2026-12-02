@@ -2,7 +2,9 @@
 
 Built on the prototype in tamer_dsp.py; with default parameters it reproduces that prototype exactly.
 Adds: Q (= sharpness), Sensitivity, Mix, Output, Threshold/Slope (level floor), priority-curve nodes,
-stereo Link % and Mid/Side, Auto Gain. tests/ci_parity.py checks the built plug-in against this model.
+stereo Link % and Mid/Side, Auto Gain, sensitivity-curve nodes (per-frequency Sensitivity offset) and an
+external sidechain (detection on the sidechain, cuts on the main input; Listen outputs the sidechain).
+tests/ci_parity.py checks the built plug-in against this model.
 
 Streaming framing (identical in C++):
   hop H = N/4, frame j uses input [(j+1)H-N, (j+1)H), latency = N samples.
@@ -69,6 +71,10 @@ def default_nodes():
     ]
 
 
+def default_sens_nodes():
+    return [dict(on=False, type="bell", freq=f, amt=30.0, width=1.0) for f in (1000.0, 2500.0, 5000.0, 10000.0)]
+
+
 @dataclass
 class PluginParams:
     depth: float = 6.0        # dB 0..20
@@ -86,6 +92,9 @@ class PluginParams:
     link: float = 100.0       # %
     auto_gain: bool = False
     nodes: list = field(default_factory=default_nodes)
+    sidechain: bool = False   # detect on the sidechain input
+    sc_listen: bool = False   # output the sidechain (only while sidechain is on)
+    sens_nodes: list = field(default_factory=default_sens_nodes)
 
 
 def threshold_from_sens(sens: float) -> float:
@@ -110,6 +119,28 @@ def node_weight(g: np.ndarray, nodes) -> np.ndarray:
             s = w / 2.3548
             W = W * (1 + (n["amt"] / 100.0 - 1) * np.exp(-0.5 * (x / s) ** 2))
     return np.clip(W, 0.0, 2.0)
+
+
+def sens_offset(g: np.ndarray, nodes) -> np.ndarray:
+    """Sensitivity curve: sum of node offsets in % (bell / lowshelf / highshelf), clipped to [-100, 100]."""
+    off = np.zeros_like(g, dtype=float)
+    gg = np.maximum(g, 1.0)
+    for n in nodes:
+        if not n["on"]:
+            continue
+        w = max(float(n["width"]), 0.05)
+        x = np.log2(gg / n["freq"])
+        if n["type"] == "lowshelf":
+            a = np.clip((x + w / 2) / w, 0, 1)
+            shape = 0.5 * (1 + np.cos(np.pi * a))
+        elif n["type"] == "highshelf":
+            a = np.clip((x + w / 2) / w, 0, 1)
+            shape = 0.5 * (1 - np.cos(np.pi * a))
+        else:
+            s = w / 2.3548
+            shape = np.exp(-0.5 * (x / s) ** 2)
+        off = off + n["amt"] * shape
+    return np.clip(off, -100.0, 100.0)
 
 
 class Kernels:
@@ -177,7 +208,7 @@ class Engine:
         K, p = self.K, self.p
         hop_s = self.hop / K.fs
         return dict(
-            depth=max(p.depth, 0.0), T=threshold_from_sens(p.sens),
+            depth=max(p.depth, 0.0), T=threshold_from_sens(p.sens + sens_offset(K.g, p.sens_nodes)),
             aa=1 - np.exp(-hop_s / max(p.attack, 0.01) * 1000.0),
             ar=1 - np.exp(-hop_s / max(p.release, 0.01) * 1000.0),
             det_a=np.exp(-hop_s / DET_TAU_MS * 1000.0),
@@ -185,34 +216,52 @@ class Engine:
             floor=p.thresh - p.slope * np.log2(np.maximum(K.g, 20.0) / 1000.0),
         )
 
-    def process(self, x: np.ndarray, return_red: bool = False):
-        """x: (n, ch). Streaming emulation; returns y (n, ch) exactly as the plugin outputs it
-        (latency N), optionally the per-frame mean grid reduction applied (frames, G)."""
+    def process(self, x: np.ndarray, sc: np.ndarray | None = None, return_red: bool = False):
+        """x: (n, ch). sc: optional sidechain (n', 1 or 2), zero-padded / cut to n; None = not connected.
+        Streaming emulation; returns y (n, ch) exactly as the plugin outputs it (latency N),
+        optionally the per-frame mean grid reduction applied (frames, G)."""
         K, p = self.K, self.p
         N, H = K.N, self.hop
         norm = ola_norm(N, H)
         n, ch = x.shape
         ms = p.ms and ch == 2
         xp = np.stack([(x[:, 0] + x[:, 1]) * 0.5, (x[:, 0] - x[:, 1]) * 0.5], 1) if ms else x
+        # sidechain mapped onto the main layout: mono into stereo feeds both, stereo into mono is summed
+        scm = np.zeros((n, ch))
+        if sc is not None:
+            sc = np.asarray(sc, dtype=float)
+            if sc.ndim == 1:
+                sc = sc[:, None]
+            L = min(len(sc), n)
+            if ch == 2:
+                scm[:L] = sc[:L, :2] if sc.shape[1] >= 2 else np.repeat(sc[:L, :1], 2, axis=1)
+            else:
+                scm[:L, 0] = sc[:L, 0] if sc.shape[1] == 1 else 0.5 * (sc[:L, 0] + sc[:L, 1])
+        scp = np.stack([(scm[:, 0] + scm[:, 1]) * 0.5, (scm[:, 0] - scm[:, 1]) * 0.5], 1) if ms else scm
         c = self.consts()
         link = np.clip(p.link, 0, 100) / 100.0
         shared = Detector(K)
         own = [Detector(K) for _ in range(ch)] if (ch == 2 and link < 1.0) else None
         inbuf = np.zeros((N, ch))
+        scbuf = np.zeros((N, ch))
         acc = np.zeros((N, ch))
         outfifo = np.zeros((H, ch))
         wet = np.zeros((n, ch))
         nblk = int(np.ceil(n / H))
         xpad = np.zeros((nblk * H, ch))
         xpad[:n] = xp
+        scpad = np.zeros((nblk * H, ch))
+        scpad[:n] = scp
         reds = []
         for j in range(nblk):
             s0 = j * H
             m = min(H, n - s0)
             wet[s0:s0 + m] = outfifo[:m]
             inbuf = np.concatenate([inbuf[H:], xpad[s0:s0 + H]])
+            scbuf = np.concatenate([scbuf[H:], scpad[s0:s0 + H]])
             X = np.fft.rfft(inbuf * K.win[:, None], axis=0)          # (nb, ch)
-            P = (np.abs(X) ** 2) * K.pscale
+            D = np.fft.rfft(scbuf * K.win[:, None], axis=0) if p.sidechain else X
+            P = (np.abs(D) ** 2) * K.pscale                          # detection power
             Rs = shared.process(P.mean(axis=1), c)
             Rch = []
             for ci in range(ch):
@@ -233,12 +282,16 @@ class Engine:
             wet = np.stack([wet[:, 0] + wet[:, 1], wet[:, 0] - wet[:, 1]], 1)
         dry = np.zeros_like(x)
         dry[N:] = x[:n - N]
+        scd = np.zeros_like(x)
+        scd[N:] = scm[:n - N]
         mix = np.clip(p.mix, 0, 100) / 100.0
         g_out = 10.0 ** (p.output / 20.0)
         mixed = (1 - mix) * dry + mix * wet
         self.auto_gain_curve = self.auto_gain(dry, mixed)
         if p.bypass:
             y = dry
+        elif p.sidechain and p.sc_listen:
+            y = scd
         elif p.delta:
             y = mix * (dry - wet) * g_out
         else:

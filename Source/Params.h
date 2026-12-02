@@ -23,11 +23,17 @@ namespace pid
     inline const juce::String stmode  { "stmode" };
     inline const juce::String link    { "link" };
     inline const juce::String autogain { "autogain" };
+    inline const juce::String sidechain { "sc" };
+    inline const juce::String sclisten  { "sclisten" };
 
-    /** Monitoring / gain-staging switches that presets never change. */
-    inline bool isGlobal (const juce::String& id) { return id == bypass || id == delta || id == autogain; }
+    /** Monitoring / gain-staging / routing switches that presets never change. */
+    inline bool isGlobal (const juce::String& id)
+    {
+        return id == bypass || id == delta || id == autogain || id == sidechain || id == sclisten;
+    }
 
     inline juce::String node (int index, const char* field) { return "n" + juce::String (index) + "_" + field; }
+    inline juce::String sensNode (int index, const char* field) { return "s" + juce::String (index) + "_" + field; }
 }
 
 struct NodeDefault
@@ -40,6 +46,10 @@ struct NodeDefault
 /** Default node set == the approved range (low edge half at 1.2 kHz over 1 octave,
     full up to 16 kHz, zero at 20.16 kHz). */
 extern const NodeDefault kNodeDefaults[kNumNodes];
+
+/** Sensitivity curve nodes: all off by default (flat curve = the Sensitivity knob everywhere). */
+extern const NodeDefault kSensNodeDefaults[kNumSensNodes];
+constexpr float kSensOffsetMin = -100.0f, kSensOffsetMax = 100.0f;
 
 constexpr float kFreqMin = 20.0f, kFreqMax = 20000.0f;
 constexpr float kWidthMin = 0.1f, kWidthMax = 4.0f;

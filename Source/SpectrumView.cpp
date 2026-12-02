@@ -17,7 +17,10 @@ namespace
     constexpr float kRedReleaseDbPerS = 30.0f;
     constexpr float kNodeRadius = 6.5f;
 
-    const char* const kTypeNames[] = { "Bell", "Low Cut", "High Cut" };
+    const char* const kAmountTypeNames[] = { "Bell", "Low Cut", "High Cut" };
+    const char* const kSensTypeNames[] = { "Bell", "Low Shelf", "High Shelf" };
+
+    juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 }
 
 SpectrumView::SpectrumView (TamerAudioProcessor& p) : proc (p)
@@ -30,35 +33,97 @@ SpectrumView::SpectrumView (TamerAudioProcessor& p) : proc (p)
         nodes[i].amt   = proc.apvts.getParameter (pid::node (i, "amt"));
         nodes[i].width = proc.apvts.getParameter (pid::node (i, "width"));
     }
+    for (int i = 0; i < kNumSensNodes; ++i)
+    {
+        sensNodes[i].on    = proc.apvts.getParameter (pid::sensNode (i, "on"));
+        sensNodes[i].type  = proc.apvts.getParameter (pid::sensNode (i, "type"));
+        sensNodes[i].freq  = proc.apvts.getParameter (pid::sensNode (i, "freq"));
+        sensNodes[i].amt   = proc.apvts.getParameter (pid::sensNode (i, "amt"));
+        sensNodes[i].width = proc.apvts.getParameter (pid::sensNode (i, "width"));
+    }
     threshP = proc.apvts.getParameter (pid::thresh);
     slopeP = proc.apvts.getParameter (pid::slope);
     spec.fill (kDbBottom);
     red.fill (0.0f);
     setOpaque (true);
+
+    for (auto* b : { &amountButton, &sensButton })
+    {
+        b->setClickingTogglesState (false);
+        addAndMakeVisible (*b);
+    }
+    amountButton.onClick = [this] { setCurve (Curve::Amount); };
+    sensButton.onClick = [this] { setCurve (Curve::Sens); };
+    setCurve (proc.uiCurveMode == 1 ? Curve::Sens : Curve::Amount);
 }
 
 void SpectrumView::resized()
 {
+    header = getLocalBounds().removeFromTop (28);
     plot = getLocalBounds().toFloat().withTrimmedLeft (38.0f).withTrimmedBottom (20.0f)
-                                     .withTrimmedTop (8.0f).withTrimmedRight (8.0f);
+                                     .withTrimmedTop (30.0f).withTrimmedRight (8.0f);
+    const int x0 = juce::roundToInt (plot.getX());
+    amountButton.setBounds (x0, 4, 72, 21);
+    sensButton.setBounds (x0 + 74, 4, 92, 21);
+}
+
+void SpectrumView::setCurve (Curve c)
+{
+    curve = c;
+    proc.uiCurveMode = c == Curve::Sens ? 1 : 0;
+    amountButton.setToggleState (c == Curve::Amount, juce::dontSendNotification);
+    sensButton.setToggleState (c == Curve::Sens, juce::dontSendNotification);
+    hoverNode = -1;
+    if (drag == Drag::Node)
+        drag = Drag::None;
+    dragNode = -1;
+    repaint();
+}
+
+void SpectrumView::setSidechainStatus (ScStatus s)
+{
+    if (s != scStatus)
+    {
+        scStatus = s;
+        repaint (header);
+    }
 }
 
 //==============================================================================
-NodeParams SpectrumView::nodeParams (int i) const
+NodeParams SpectrumView::nodeParams (Curve c, int i) const
 {
+    const auto& r = refs (c, i);
     NodeParams n;
-    n.on = plain (nodes[i].on) > 0.5f;
-    n.type = juce::jlimit (0, 2, juce::roundToInt (plain (nodes[i].type)));
-    n.freq = plain (nodes[i].freq);
-    n.amt = plain (nodes[i].amt);
-    n.width = plain (nodes[i].width);
+    n.on = plain (r.on) > 0.5f;
+    n.type = juce::jlimit (0, 2, juce::roundToInt (plain (r.type)));
+    n.freq = plain (r.freq);
+    n.amt = plain (r.amt);
+    n.width = plain (r.width);
     return n;
 }
 
-void SpectrumView::allNodeParams (NodeParams* out) const
+void SpectrumView::allNodeParams (Curve c, NodeParams* out) const
 {
-    for (int i = 0; i < kNumNodes; ++i)
-        out[i] = nodeParams (i);
+    for (int i = 0; i < numNodes (c); ++i)
+        out[i] = nodeParams (c, i);
+}
+
+float SpectrumView::wToValue (Curve c, float w) noexcept
+{
+    return c == Curve::Amount ? juce::jlimit (0.0f, 200.0f, w * 100.0f)
+                              : juce::jlimit (kSensOffsetMin, kSensOffsetMax, (w - 1.0f) * 100.0f);
+}
+
+// Where a node's handle sits relative to its frequency parameter. Bell: at the frequency.
+// Amount cuts: at the corner where processing reaches 100 % (low cut: freq * 2^(w/2), high cut: freq * 2^(-w/2)).
+// Sensitivity shelves: at the corner where the full offset is reached (low: freq * 2^(-w/2), high: freq * 2^(w/2)).
+float SpectrumView::cornerFactor (Curve c, const NodeParams& n) noexcept
+{
+    if (n.type == 0)
+        return 1.0f;
+    const float half = std::pow (2.0f, juce::jmax (n.width, 0.05f) * 0.5f);
+    const bool up = c == Curve::Amount ? n.type == NodeLowCut : n.type == SensHighShelf;
+    return up ? half : 1.0f / half;
 }
 
 float SpectrumView::xForFreq (float f) const
@@ -85,6 +150,7 @@ float SpectrumView::dbForY (float y) const
 
 // Priority axis: 0 % at 97 % of the height, 100 % at 45 %, 200 % at 8 % (piecewise linear),
 // so the 100 % line and the cut-node handles stay clear of the usual threshold range (-90..-60 dB).
+// The sensitivity curve uses the same axis: offset 0 on the 100 % line, +100 at the top, -100 at the bottom.
 static constexpr float kW0 = 0.97f, kW1 = 0.45f, kW2 = 0.08f;
 
 float SpectrumView::yForW (float w) const
@@ -104,31 +170,23 @@ float SpectrumView::tiltDb (float f) const
     return plain (slopeP) * std::log2 (juce::jmax (f, 20.0f) / 1000.0f);
 }
 
-// Bell: at its amount. Cuts: at the corner where processing reaches 100 %
-// (low cut: freq * 2^(w/2), high cut: freq * 2^(-w/2)).
-static float cutCornerFactor (const NodeParams& n)
+juce::Point<float> SpectrumView::nodePos (Curve c, int i) const
 {
-    const float half = std::pow (2.0f, juce::jmax (n.width, 0.05f) * 0.5f);
-    return n.type == NodeLowCut ? half : 1.0f / half;
-}
-
-juce::Point<float> SpectrumView::nodePos (int i) const
-{
-    const auto n = nodeParams (i);
-    if (n.type == NodeBell)
-        return { xForFreq (n.freq), yForW (n.amt / 100.0f) };
-    return { xForFreq (n.freq * cutCornerFactor (n)), yForW (1.0f) };
+    const auto n = nodeParams (c, i);
+    if (c == Curve::Amount && n.type != NodeBell)
+        return { xForFreq (n.freq * cornerFactor (c, n)), yForW (1.0f) };
+    return { xForFreq (n.freq * cornerFactor (c, n)), yForW (valueToW (c, n.amt)) };
 }
 
 int SpectrumView::hitNode (juce::Point<float> p) const
 {
     int best = -1;
     float bestD = kNodeRadius + 5.0f;
-    for (int i = 0; i < kNumNodes; ++i)
+    for (int i = 0; i < numNodes (curve); ++i)
     {
-        if (plain (nodes[i].on) < 0.5f)
+        if (plain (refs (curve, i).on) < 0.5f)
             continue;
-        const float d = nodePos (i).getDistanceFrom (p);
+        const float d = nodePos (curve, i).getDistanceFrom (p);
         if (d < bestD)
         {
             bestD = d;
@@ -179,9 +237,73 @@ void SpectrumView::tick()
 }
 
 //==============================================================================
+void SpectrumView::drawCurve (juce::Graphics& g, Curve c, bool active) const
+{
+    const auto& p = pal();
+    NodeParams np[kNumNodes];
+    allNodeParams (c, np);
+
+    if (! active && c == Curve::Sens)
+    {
+        bool any = false;
+        for (int i = 0; i < kNumSensNodes; ++i)
+            any = any || np[i].on;
+        if (! any)
+            return;   // flat sensitivity curve: nothing to show behind the amount curve
+    }
+
+    juce::Path cp;
+    const int steps = juce::jmax (64, (int) plot.getWidth() / 3);
+    for (int s = 0; s <= steps; ++s)
+    {
+        const float x = plot.getX() + plot.getWidth() * (float) s / (float) steps;
+        const double f = freqForX (x);
+        const float w = c == Curve::Amount ? (float) nodeWeightAt (f, np, kNumNodes)
+                                           : 1.0f + (float) sensOffsetAt (f, np, kNumSensNodes) / 100.0f;
+        const float y = yForW (w);
+        if (s == 0) cp.startNewSubPath (x, y);
+        else        cp.lineTo (x, y);
+    }
+
+    const auto colour = c == Curve::Amount ? p.curve : p.sensCurve;
+    if (! active)
+    {
+        g.setColour (colour.withAlpha (0.3f));
+        g.strokePath (cp, juce::PathStrokeType (1.2f));
+        return;
+    }
+
+    g.setColour (colour.withAlpha (0.12f));
+    g.drawHorizontalLine (juce::roundToInt (yForW (1.0f)), plot.getX(), plot.getRight());
+    g.setColour (colour.withAlpha (0.85f));
+    g.strokePath (cp, juce::PathStrokeType (1.4f));
+
+    for (int i = 0; i < numNodes (c); ++i)
+    {
+        if (! np[i].on)
+            continue;
+        const auto pos = nodePos (c, i);
+        const bool hot = (i == hoverNode) || (drag == Drag::Node && i == dragNode);
+        g.setColour (c == Curve::Amount ? p.node (i) : p.sensCurve);
+        g.fillEllipse (pos.x - kNodeRadius, pos.y - kNodeRadius, kNodeRadius * 2.0f, kNodeRadius * 2.0f);
+        if (! p.nodeOutline.isTransparent())
+        {
+            g.setColour (p.nodeOutline);
+            g.drawEllipse (pos.x - kNodeRadius, pos.y - kNodeRadius, kNodeRadius * 2.0f, kNodeRadius * 2.0f, 1.5f);
+        }
+        if (hot)
+        {
+            g.setColour (p.nodeRing);
+            g.drawEllipse (pos.x - kNodeRadius - 3.0f, pos.y - kNodeRadius - 3.0f,
+                           (kNodeRadius + 3.0f) * 2.0f, (kNodeRadius + 3.0f) * 2.0f, 1.5f);
+        }
+    }
+}
+
 void SpectrumView::paint (juce::Graphics& g)
 {
-    g.fillAll (colours::bg);
+    const auto& p = pal();
+    g.fillAll (p.bg);
 
     // grid
     const float freqLines[] = { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
@@ -190,20 +312,40 @@ void SpectrumView::paint (juce::Graphics& g)
     for (size_t k = 0; k < std::size (freqLines); ++k)
     {
         const float x = xForFreq (freqLines[k]);
-        g.setColour (colours::panelLine.withAlpha (0.8f));
+        g.setColour (p.line.withAlpha (0.8f));
         g.drawVerticalLine (juce::roundToInt (x), plot.getY(), plot.getBottom());
-        g.setColour (colours::textDim);
+        g.setColour (p.textDim);
         g.drawText (freqText[k], juce::Rectangle<float> (x - 20.0f, plot.getBottom() + 2.0f, 40.0f, 16.0f),
                     juce::Justification::centred);
     }
     for (int db = 0; db >= -120; db -= 20)
     {
         const float y = yForDb ((float) db);
-        g.setColour (colours::panelLine.withAlpha (0.5f));
+        g.setColour (p.line.withAlpha (0.5f));
         g.drawHorizontalLine (juce::roundToInt (y), plot.getX(), plot.getRight());
-        g.setColour (colours::textDim);
+        g.setColour (p.textDim);
         g.drawText (juce::String (db), juce::Rectangle<float> (0.0f, y - 8.0f, 34.0f, 16.0f),
                     juce::Justification::centredRight);
+    }
+
+    // sidechain status, in the header next to the curve buttons
+    if (scStatus != ScStatus::Off)
+    {
+        juce::String txt;
+        juce::Colour col = p.textDim;
+        switch (scStatus)
+        {
+            case ScStatus::Active:       txt = ko (u8"사이드체인 신호로 감지 중"); break;
+            case ScStatus::Listening:    txt = ko (u8"사이드체인 입력 듣는 중 (Listen)"); col = p.accentText; break;
+            case ScStatus::NotConnected: txt = ko (u8"사이드체인 입력이 연결되지 않음 (DAW에서 사이드체인 연결)"); col = p.meterClip; break;
+            case ScStatus::Silent:       txt = ko (u8"사이드체인 신호 없음"); col = p.meterClip; break;
+            case ScStatus::Off:          break;
+        }
+        g.setFont (uiFont (12.0f));
+        g.setColour (col);
+        const int left = sensButton.getRight() + 12;
+        g.drawText (txt, juce::Rectangle<int> (left, header.getY(), juce::jmax (0, (int) plot.getRight() - left), header.getHeight()),
+                    juce::Justification::centred, true);
     }
 
     g.saveState();
@@ -228,8 +370,8 @@ void SpectrumView::paint (juce::Graphics& g)
         {
             sp.lineTo (plot.getRight(), plot.getBottom());
             sp.closeSubPath();
-            g.setGradientFill (juce::ColourGradient (colours::spectrum.withAlpha (0.85f), 0.0f, plot.getY(),
-                                                     colours::spectrum.withAlpha (0.25f), 0.0f, plot.getBottom(), false));
+            g.setGradientFill (juce::ColourGradient (p.spectrumTop, 0.0f, plot.getY(),
+                                                     p.spectrumBottom, 0.0f, plot.getBottom(), false));
             g.fillPath (sp);
         }
     }
@@ -237,10 +379,12 @@ void SpectrumView::paint (juce::Graphics& g)
     // threshold line
     {
         const float y = yForDb (plain (threshP));
-        g.setColour (colours::thresh.withAlpha (hoverThresh || drag == Drag::Thresh ? 1.0f : 0.8f));
+        const float a = hoverThresh || drag == Drag::Thresh ? 1.0f : 0.8f;
+        g.setColour (p.thresh.withAlpha (a));
         g.drawLine (plot.getX(), y, plot.getRight(), y, hoverThresh || drag == Drag::Thresh ? 2.0f : 1.4f);
         g.fillRoundedRectangle (plot.getCentreX() - 22.0f, y - 3.5f, 44.0f, 7.0f, 2.0f);
         g.setFont (uiFont (12.0f));
+        g.setColour (p.threshText.withAlpha (a));
         g.drawText ("Threshold " + juce::String (plain (threshP), 1) + " dB",
                     juce::Rectangle<float> (plot.getCentreX() + 28.0f, y - 18.0f, 180.0f, 16.0f),
                     juce::Justification::centredLeft);
@@ -250,10 +394,10 @@ void SpectrumView::paint (juce::Graphics& g)
     {
         const float base = plot.getY() + plot.getHeight() * 0.07f;
         const float pxPerDb = plot.getHeight() * 0.40f / kRedRangeDb;
-        g.setColour (colours::reduction.withAlpha (0.25f));
+        g.setColour (p.reduction.withAlpha (0.25f));
         g.drawHorizontalLine (juce::roundToInt (base), plot.getX(), plot.getRight());
         g.setFont (uiFont (10.5f));
-        g.setColour (colours::reduction.withAlpha (0.7f));
+        g.setColour (p.reductionText);
         g.drawText ("GR", juce::Rectangle<float> (plot.getRight() - 40.0f, base - 15.0f, 36.0f, 13.0f),
                     juce::Justification::centredRight);
         for (int d : { 6, 12, 18 })
@@ -280,48 +424,34 @@ void SpectrumView::paint (juce::Graphics& g)
                 juce::Path outline (rp);
                 rp.lineTo (plot.getRight(), base);
                 rp.closeSubPath();
-                g.setColour (colours::reduction.withAlpha (0.28f));
+                g.setColour (p.reduction.withAlpha (0.28f));
                 g.fillPath (rp);
-                g.setColour (colours::reduction);
+                g.setColour (p.reduction);
                 g.strokePath (outline, juce::PathStrokeType (1.4f));
             }
         }
     }
 
-    // priority curve
-    NodeParams np[kNumNodes];
-    allNodeParams (np);
-    {
-        juce::Path cp;
-        const int steps = juce::jmax (64, (int) plot.getWidth() / 3);
-        for (int s = 0; s <= steps; ++s)
-        {
-            const float x = plot.getX() + plot.getWidth() * (float) s / (float) steps;
-            const float w = (float) nodeWeightAt (freqForX (x), np, kNumNodes);
-            const float y = yForW (w);
-            if (s == 0) cp.startNewSubPath (x, y);
-            else        cp.lineTo (x, y);
-        }
-        g.setColour (colours::curve.withAlpha (0.12f));
-        g.drawHorizontalLine (juce::roundToInt (yForW (1.0f)), plot.getX(), plot.getRight());
-        g.setColour (colours::curve.withAlpha (0.85f));
-        g.strokePath (cp, juce::PathStrokeType (1.4f));
-    }
+    // curves: the one not being edited faintly behind, the edited one with its nodes on top
+    const Curve other = curve == Curve::Amount ? Curve::Sens : Curve::Amount;
+    drawCurve (g, other, false);
+    drawCurve (g, curve, true);
 
-    // nodes
-    for (int i = 0; i < kNumNodes; ++i)
+    // axis of the edited curve, at the left edge of the plot
     {
-        if (! np[i].on)
-            continue;
-        const auto pos = nodePos (i);
-        const bool hot = (i == hoverNode) || (drag == Drag::Node && i == dragNode);
-        g.setColour (colours::node (i));
-        g.fillEllipse (pos.x - kNodeRadius, pos.y - kNodeRadius, kNodeRadius * 2.0f, kNodeRadius * 2.0f);
-        if (hot)
+        const auto col = (curve == Curve::Amount ? p.curve : p.sensCurve).withAlpha (0.75f);
+        const char* const amountText[] = { "200%", "100%", "0%" };
+        const char* const sensText[] = { "+100", "0", "-100" };
+        const float ws[] = { 2.0f, 1.0f, 0.0f };
+        const float dy[] = { 2.0f, -13.0f, -15.0f };   // top label under its line, clear of the GR baseline
+        g.setFont (uiFont (10.5f));
+        g.setColour (col);
+        for (int k = 0; k < 3; ++k)
         {
-            g.setColour (juce::Colours::white);
-            g.drawEllipse (pos.x - kNodeRadius - 3.0f, pos.y - kNodeRadius - 3.0f,
-                           (kNodeRadius + 3.0f) * 2.0f, (kNodeRadius + 3.0f) * 2.0f, 1.5f);
+            const float y = yForW (ws[k]);
+            g.drawText (curve == Curve::Amount ? amountText[k] : sensText[k],
+                        juce::Rectangle<float> (plot.getX() + 4.0f, y + dy[k], 40.0f, 12.0f),
+                        juce::Justification::centredLeft);
         }
     }
 
@@ -334,10 +464,19 @@ void SpectrumView::paint (juce::Graphics& g)
         const int ni = drag == Drag::Node ? dragNode : hoverNode;
         if (ni >= 0)
         {
-            const auto& n = np[ni];
-            txt << kTypeNames[n.type] << "  " << formatHz (n.freq);
-            if (n.type == NodeBell)
-                txt << "  " << juce::String (juce::roundToInt (n.amt)) << "%";
+            const auto n = nodeParams (curve, ni);
+            if (curve == Curve::Amount)
+            {
+                txt << kAmountTypeNames[n.type] << "  " << formatHz (n.freq);
+                if (n.type == NodeBell)
+                    txt << "  " << juce::String (juce::roundToInt (n.amt)) << "%";
+            }
+            else
+            {
+                const int r = juce::roundToInt (n.amt);
+                txt << "Sens " << kSensTypeNames[n.type] << "  " << formatHz (n.freq)
+                    << "  " << (r > 0 ? "+" : "") << juce::String (r) << "%";
+            }
             txt << "  " << juce::String (n.width, 2) << " oct";
         }
         else if (drag == Drag::Thresh || hoverThresh)
@@ -355,9 +494,14 @@ void SpectrumView::paint (juce::Graphics& g)
             auto box = juce::Rectangle<float> (mousePos.x + 14.0f, mousePos.y - 24.0f, w, 18.0f);
             if (box.getRight() > plot.getRight()) box.setX (mousePos.x - 14.0f - w);
             if (box.getY() < plot.getY()) box.setY (mousePos.y + 10.0f);
-            g.setColour (juce::Colour (0xe0151924));
+            g.setColour (p.readoutBg);
             g.fillRoundedRectangle (box, 3.0f);
-            g.setColour (colours::text);
+            if (! p.readoutLine.isTransparent())
+            {
+                g.setColour (p.readoutLine);
+                g.drawRoundedRectangle (box, 3.0f, 1.0f);
+            }
+            g.setColour (p.text);
             g.drawText (txt, box, juce::Justification::centred);
         }
     }
@@ -398,8 +542,8 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
     {
         drag = Drag::Node;
         dragNode = ni;
-        nodes[ni].freq->beginChangeGesture();
-        nodes[ni].amt->beginChangeGesture();
+        refs (curve, ni).freq->beginChangeGesture();
+        refs (curve, ni).amt->beginChangeGesture();
     }
     else if (nearThreshold (e.position))
     {
@@ -413,16 +557,24 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
     mousePos = e.position;
     if (drag == Drag::Node && dragNode >= 0)
     {
-        auto& n = nodes[dragNode];
-        const auto np = nodeParams (dragNode);
-        if (np.type == NodeBell)
+        const auto& n = refs (curve, dragNode);
+        const auto np = nodeParams (curve, dragNode);
+        if (curve == Curve::Amount)
         {
-            setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x)));
-            setPlain (n.amt, juce::jlimit (0.0f, 200.0f, wForY (e.position.y) * 100.0f));
+            if (np.type == NodeBell)
+            {
+                setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x)));
+                setPlain (n.amt, juce::jlimit (0.0f, 200.0f, wForY (e.position.y) * 100.0f));
+            }
+            else
+            {
+                setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x) / cornerFactor (curve, np)));
+            }
         }
         else
         {
-            setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x) / cutCornerFactor (np)));
+            setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x) / cornerFactor (curve, np)));
+            setPlain (n.amt, wToValue (Curve::Sens, wForY (e.position.y)));
         }
     }
     else if (drag == Drag::Thresh)
@@ -435,8 +587,8 @@ void SpectrumView::mouseUp (const juce::MouseEvent&)
 {
     if (drag == Drag::Node && dragNode >= 0)
     {
-        nodes[dragNode].freq->endChangeGesture();
-        nodes[dragNode].amt->endChangeGesture();
+        refs (curve, dragNode).freq->endChangeGesture();
+        refs (curve, dragNode).amt->endChangeGesture();
     }
     else if (drag == Drag::Thresh)
     {
@@ -451,25 +603,26 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
     const int ni = hitNode (e.position);
     if (ni >= 0)
     {
-        nodes[ni].on->beginChangeGesture();
-        setPlain (nodes[ni].on, 0.0f);
-        nodes[ni].on->endChangeGesture();
+        auto* on = refs (curve, ni).on;
+        on->beginChangeGesture();
+        setPlain (on, 0.0f);
+        on->endChangeGesture();
         hoverNode = -1;
         return;
     }
     if (! plot.contains (e.position) || nearThreshold (e.position))
         return;
 
-    for (int i = 0; i < kNumNodes; ++i)
+    for (int i = 0; i < numNodes (curve); ++i)
     {
-        if (plain (nodes[i].on) > 0.5f)
+        const auto& n = refs (curve, i);
+        if (plain (n.on) > 0.5f)
             continue;
-        auto& n = nodes[i];
         for (auto* p : { n.type, n.freq, n.amt, n.width, n.on })
             p->beginChangeGesture();
-        setPlain (n.type, (float) NodeBell);
+        setPlain (n.type, 0.0f);   // Bell
         setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x)));
-        setPlain (n.amt, juce::jlimit (0.0f, 200.0f, wForY (e.position.y) * 100.0f));
+        setPlain (n.amt, wToValue (curve, wForY (e.position.y)));
         setPlain (n.width, 1.0f);
         setPlain (n.on, 1.0f);
         for (auto* p : { n.type, n.freq, n.amt, n.width, n.on })
@@ -486,7 +639,7 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
         Component::mouseWheelMove (e, w);
         return;
     }
-    auto* p = nodes[ni].width;
+    auto* p = refs (curve, ni).width;
     const float factor = std::pow (1.15f, (w.deltaY > 0 ? -1.0f : 1.0f) * (w.isReversed ? -1.0f : 1.0f));
     p->beginChangeGesture();
     setPlain (p, juce::jlimit (kWidthMin, kWidthMax, plain (p) * factor));
@@ -495,21 +648,22 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
 
 void SpectrumView::showNodeMenu (int i)
 {
-    const int type = juce::roundToInt (plain (nodes[i].type));
+    const Curve c = curve;
+    const int type = juce::roundToInt (plain (refs (c, i).type));
+    const auto* names = c == Curve::Amount ? kAmountTypeNames : kSensTypeNames;
     juce::PopupMenu m;
-    m.addItem (1, "Bell", true, type == NodeBell);
-    m.addItem (2, "Low Cut", true, type == NodeLowCut);
-    m.addItem (3, "High Cut", true, type == NodeHighCut);
+    for (int t = 0; t < 3; ++t)
+        m.addItem (t + 1, names[t], true, type == t);
     m.addSeparator();
-    m.addItem (4, juce::String::fromUTF8 (u8"노드 삭제"));
+    m.addItem (4, ko (u8"노드 삭제"));
 
     juce::Component::SafePointer<SpectrumView> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                     [safe, i] (int r)
+                     [safe, c, i] (int r)
                      {
                          if (safe == nullptr || r == 0)
                              return;
-                         auto& n = safe->nodes[i];
+                         const auto& n = safe->refs (c, i);
                          if (r >= 1 && r <= 3)
                          {
                              n.type->beginChangeGesture();

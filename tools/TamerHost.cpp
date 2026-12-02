@@ -1,6 +1,8 @@
 // Test host: loads the built VST3 through JUCE's VST3 hosting, sets parameters by name,
 // processes a WAV with fixed or random block sizes, writes a float WAV, optional state round trip.
-// usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state]
+// usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sidechain.wav]
+// --sc feeds sidechain.wav (mono or stereo, zero-padded / cut to the input length) to the plug-in's sidechain bus;
+// without it the sidechain bus (if the plug-in has one) is left switched off.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -17,7 +19,7 @@ int main (int argc, char* argv[])
     ScopedJuceInitialiser_GUI init;
     if (argc < 4)
     {
-        say ("usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state]");
+        say ("usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sc.wav]");
         return 1;
     }
 
@@ -27,6 +29,7 @@ int main (int argc, char* argv[])
         args.add (argv[i]);
     int block = 512;
     bool randomBlocks = false, stateTest = false, stressQ = false;
+    String scPath;
     StringPairArray params;
     for (int i = 4; i < argc; ++i)
     {
@@ -35,6 +38,7 @@ int main (int argc, char* argv[])
         else if (a == "--random")            randomBlocks = true;
         else if (a == "--state")             stateTest = true;
         else if (a == "--stressq")           stressQ = true;
+        else if (a == "--sc" && i + 1 < argc) scPath = String (argv[++i]);
         else if (a.contains ("="))           params.set (a.upToFirstOccurrenceOf ("=", false, false),
                                                          a.fromFirstOccurrenceOf ("=", false, false));
     }
@@ -48,6 +52,20 @@ int main (int argc, char* argv[])
     const int len = (int) reader->lengthInSamples;
     AudioBuffer<float> in (nCh, len);
     reader->read (&in, 0, len, 0, true, true);
+
+    int nSc = 0;
+    AudioBuffer<float> scIn;
+    if (scPath.isNotEmpty())
+    {
+        std::unique_ptr<AudioFormatReader> scReader (afm.createReaderFor (File (scPath)));
+        if (scReader == nullptr) { say ("cannot read " + scPath); return 2; }
+        if (scReader->sampleRate != sr) { say ("sidechain sample rate differs from the input"); return 2; }
+        nSc = jmin (2, (int) scReader->numChannels);
+        scIn.setSize (nSc, len);
+        scIn.clear();
+        scReader->read (&scIn, 0, (int) jmin<int64> (scReader->lengthInSamples, (int64) len), 0, true, nSc > 1);
+    }
+    const int nBuf = nCh + nSc;   // main input channels first, then the sidechain bus
 
     AudioPluginFormatManager pfm;
     addDefaultFormatsToManager (pfm);
@@ -68,7 +86,11 @@ int main (int argc, char* argv[])
     const auto set = nCh == 1 ? AudioChannelSet::mono() : AudioChannelSet::stereo();
     layout.inputBuses.add (set);
     layout.outputBuses.add (set);
-    if (! inst->setBusesLayout (layout)) { say ("LAYOUT FAILED for " + String (nCh) + " ch"); return 5; }
+    if (inst->getBusCount (true) > 1)
+        layout.inputBuses.add (nSc == 0 ? AudioChannelSet::disabled()
+                                        : (nSc == 1 ? AudioChannelSet::mono() : AudioChannelSet::stereo()));
+    else if (nSc > 0) { say ("plug-in has no sidechain bus"); return 5; }
+    if (! inst->setBusesLayout (layout)) { say ("LAYOUT FAILED for " + String (nCh) + " ch, sidechain " + String (nSc)); return 5; }
 
     say ("parameters: " + String (inst->getParameters().size()));
     for (auto* p : inst->getParameters())
@@ -89,16 +111,17 @@ int main (int argc, char* argv[])
     {
         // VST3 parameter changes reach the processor with the next process call:
         // run one silent block, then prepare again so processing starts from the final settings.
-        AudioBuffer<float> silent (nCh, block);
+        AudioBuffer<float> silent (nBuf, block);
         silent.clear();
         MidiBuffer m;
         inst->processBlock (silent, m);
         inst->prepareToPlay (sr, block);
     }
     say ("latency: " + String (inst->getLatencySamples()) + " samples @ " + String (sr) + " Hz, "
-         + String (nCh) + " ch, block " + String (block) + (randomBlocks ? " (random sizes)" : ""));
+         + String (nCh) + " ch, block " + String (block) + (randomBlocks ? " (random sizes)" : "")
+         + (nSc > 0 ? ", sidechain " + String (nSc) + " ch" : String()));
 
-    AudioBuffer<float> out (nCh, len), buf (nCh, block);
+    AudioBuffer<float> out (nCh, len), buf (nBuf, block);
     MidiBuffer midi;
     std::mt19937 rng (1234);
     AudioProcessorParameter* qParam = nullptr;
@@ -119,9 +142,11 @@ int main (int argc, char* argv[])
         }
         int n = randomBlocks ? (int) (rng() % (uint32) block) + 1 : block;
         n = jmin (n, len - pos);
-        buf.setSize (nCh, n, false, false, true);
+        buf.setSize (nBuf, n, false, false, true);
         for (int c = 0; c < nCh; ++c)
             buf.copyFrom (c, 0, in, c, pos, n);
+        for (int c = 0; c < nSc; ++c)
+            buf.copyFrom (nCh + c, 0, scIn, c, pos, n);
         inst->processBlock (buf, midi);
         for (int c = 0; c < nCh; ++c)
             out.copyFrom (c, pos, buf, c, 0, n);
@@ -167,7 +192,7 @@ int main (int argc, char* argv[])
             win->setContentOwned (ed, true);
             win->setTopLeftPosition (-6000, -6000);
             win->setVisible (true);
-            AudioBuffer<float> b2 (nCh, block);
+            AudioBuffer<float> b2 (nBuf, block);
             MidiBuffer m2;
             const double tEnd = Time::getMillisecondCounterHiRes() + 1500.0;
             int pos2 = 0;
@@ -175,6 +200,8 @@ int main (int argc, char* argv[])
             {
                 for (int c = 0; c < nCh; ++c)
                     b2.copyFrom (c, 0, in, c, pos2, block);
+                for (int c = 0; c < nSc; ++c)
+                    b2.copyFrom (nCh + c, 0, scIn, c, pos2, block);
                 inst->processBlock (b2, m2);
                 pos2 = (pos2 + block) % jmax (1, len - block);
                 MessageManager::getInstance()->runDispatchLoopUntil (10);

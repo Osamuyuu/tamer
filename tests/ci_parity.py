@@ -14,7 +14,7 @@ import soundfile as sf
 from scipy.signal import iirpeak, lfilter
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reference"))
-from tamer_ref import Engine, PluginParams, default_nodes  # noqa: E402
+from tamer_ref import Engine, PluginParams, default_nodes, default_sens_nodes  # noqa: E402
 
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(WORK, exist_ok=True)
@@ -95,6 +95,22 @@ def norm_args(p: PluginParams, base: PluginParams = PluginParams()):
             args.append(f"{name}=@{1.0 if getattr(p, attr) else 0.0}")
     if p.ms != base.ms:
         args.append(f"Stereo Mode=@{1.0 if p.ms else 0.0}")
+    for name, attr in [("Sidechain", "sidechain"), ("SC Listen", "sc_listen")]:
+        if getattr(p, attr) != getattr(base, attr):
+            args.append(f"{name}=@{1.0 if getattr(p, attr) else 0.0}")
+    stypes = {"bell": 0, "lowshelf": 1, "highshelf": 2}
+    for i, (n, d) in enumerate(zip(p.sens_nodes, base.sens_nodes)):
+        pre = f"Sens Node {i + 1} "
+        if n["on"] != d["on"]:
+            args.append(pre + f"On=@{1.0 if n['on'] else 0.0}")
+        if n["type"] != d["type"]:
+            args.append(pre + f"Type=@{stypes[n['type']] / 2.0}")
+        if n["freq"] != d["freq"]:
+            args.append(pre + f"Freq=@{logr(n['freq'], 20, 20000):.10f}")
+        if n["amt"] != d["amt"]:
+            args.append(pre + f"Amount=@{lin(n['amt'], -100, 100):.10f}")
+        if n["width"] != d["width"]:
+            args.append(pre + f"Width=@{skew(n['width'], 0.1, 4.0, 1.0):.10f}")
     types = {"bell": 0, "lowcut": 1, "highcut": 2}
     for i, (n, d) in enumerate(zip(p.nodes, base.nodes)):
         pre = f"Node {i + 1} "
@@ -119,6 +135,25 @@ def custom(ms=True, link=30.0, auto_gain=False):
                         thresh=-70.0, slope=4.5, ms=ms, link=link, auto_gain=auto_gain, nodes=nodes)
 
 
+def sens_bell():
+    sn = default_sens_nodes()
+    sn[0].update(on=True, type="bell", freq=3150.0, amt=40.0, width=1.0)
+    return sn
+
+
+def sens_shelves():
+    sn = default_sens_nodes()
+    sn[1].update(on=True, type="highshelf", freq=5000.0, amt=30.0, width=1.0)
+    sn[2].update(on=True, type="lowshelf", freq=400.0, amt=-40.0, width=1.5)
+    return sn
+
+
+def with_(p: PluginParams, **kw) -> PluginParams:
+    for k, v in kw.items():
+        setattr(p, k, v)
+    return p
+
+
 # ---------------------------------------------------------------- cases
 voice44 = synth_voice(44100, 10, 1)
 voice48 = synth_voice(48000, 10, 2)
@@ -128,6 +163,9 @@ inputs = {
     "voice_s44": (stereo_of(voice44, 44100), 44100),
     "noise_m44": (noise_resonance(44100, 6, 3)[:, None], 44100),
     "voice_m48": (voice48[:, None], 48000),
+    # sidechain sources (different material from the main input)
+    "scnoise_m44": (noise_resonance(44100, 10, 5)[:, None], 44100),
+    "scvoice_s48": (stereo_of(synth_voice(48000, 10, 7), 48000), 48000),
 }
 for name, (x, fs) in inputs.items():
     sf.write(os.path.join(WORK, name + ".wav"), x.astype(np.float32), fs, subtype="FLOAT")
@@ -142,13 +180,30 @@ CASES = [
     ("delta, mix 70, mono 48k", "voice_m48", PluginParams(delta=True, mix=70.0)),
     ("bypass, stereo 44.1k", "voice_s44", PluginParams(bypass=True)),
     ("depth 12 on noise + resonance, mono 44.1k", "noise_m44", PluginParams(depth=12.0)),
+    # 1.3: sensitivity curve
+    ("sens curve: bell +40 % @3.15k, noise + resonance, mono 44.1k", "noise_m44",
+     PluginParams(depth=8.0, sens_nodes=sens_bell())),
+    ("sens curve: high shelf +30 / low shelf -40, stereo 48k", "voice_s48", PluginParams(sens_nodes=sens_shelves())),
+    # 1.3: external sidechain
+    ("sidechain: noise SC detects, voice main, mono 44.1k", "voice_m44",
+     PluginParams(sidechain=True, depth=10.0), "scnoise_m44"),
+    ("sidechain: stereo SC, M/S, link 30, custom, stereo 48k", "voice_s48",
+     with_(custom(ms=True, link=30.0), sidechain=True), "scvoice_s48"),
+    ("sidechain: mono SC into stereo main, 44.1k", "voice_s44", PluginParams(sidechain=True), "scnoise_m44"),
+    ("sidechain: stereo SC into mono main + sens bell, 48k", "voice_m48",
+     PluginParams(sidechain=True, sens_nodes=sens_bell()), "scvoice_s48"),
+    ("sidechain Listen, stereo 44.1k", "voice_s44", PluginParams(sidechain=True, sc_listen=True), "scnoise_m44"),
+    ("sidechain on, nothing connected, mono 48k", "voice_m48", PluginParams(sidechain=True)),
+    ("Listen while sidechain is off does nothing, mono 44.1k", "voice_m44", PluginParams(sc_listen=True), "scnoise_m44"),
 ]
 
 fails = 0
-for i, (title, base, p) in enumerate(CASES):
+for i, (title, base, p, *rest) in enumerate(CASES):
+    scn = rest[0] if rest else None
     inp = os.path.join(WORK, base + ".wav")
     out = os.path.join(WORK, f"{base}_out{i}.wav")
-    r = subprocess.run([HOST, PLUGIN, inp, out, "--block", "512", "--random"] + norm_args(p),
+    sc_args = ["--sc", os.path.join(WORK, scn + ".wav")] if scn else []
+    r = subprocess.run([HOST, PLUGIN, inp, out, "--block", "512", "--random"] + sc_args + norm_args(p),
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         print(f"[FAIL] {title}: host exit {r.returncode}\n{r.stdout}\n{r.stderr}")
@@ -156,7 +211,8 @@ for i, (title, base, p) in enumerate(CASES):
         continue
     x, fs = sf.read(inp, dtype="float64", always_2d=True)
     y, _ = sf.read(out, dtype="float64", always_2d=True)
-    ref = Engine(fs, x.shape[1], p).process(x)
+    scx = sf.read(os.path.join(WORK, scn + ".wav"), dtype="float64", always_2d=True)[0] if scn else None
+    ref = Engine(fs, x.shape[1], p).process(x, sc=scx)
     d = np.abs(y - ref)
     peak = max(np.max(np.abs(ref)), 1e-12)
     worst = 20 * np.log10(max(d.max(), 1e-30) / peak)

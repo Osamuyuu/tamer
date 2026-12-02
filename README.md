@@ -1,6 +1,7 @@
 # Tamer — dynamic resonance suppressor (VST3 / AU)
 
 ![Tamer](docs/screenshot.png)
+![Tamer, Sakura theme](docs/screenshot_sakura.png)
 
 **Tamer** finds resonances that stick out of the spectrum *at that moment* (harshness, ringing, sibilance)
 and turns down only those, only while they stick out. It was tuned on close-miked voice recordings,
@@ -38,20 +39,25 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | Mix / Output | dry/wet, output gain |
 | Auto Gain | slowly matches the K-weighted output loudness to the input (off by default) |
 | Priority curve | up to 6 nodes (Bell / Low Cut / High Cut) scale the processing per frequency |
+| Sensitivity curve | up to 4 nodes (Bell / Low Shelf / High Shelf) add -100..+100 % to Sensitivity per frequency: catch smaller resonances in one range, fewer in another |
+| Sidechain | external detection input (mono or stereo): the sidechain decides where to cut, the cuts apply to the track; Listen monitors the sidechain |
 | Delta / Bypass | listen to what is removed / latency-compensated bypass |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
 | A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`) |
+| Themes | Dark or Sakura (white & pink) from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
 
 ## How it works
 
 1. STFT, 2048-point Hann (44.1/48 kHz), hop N/4, Hann synthesis window, overlap-add.
-2. Power spectrum on a hybrid frequency grid (bin-spaced at low frequencies, 1/48 octave above).
+2. Power spectrum on a hybrid frequency grid (bin-spaced at low frequencies, 1/48 octave above), of the input,
+   or of the sidechain input when SC is on (the cuts are always applied to the input).
 3. *Narrow* smoothing in the power domain (width = Q) gives the local level; *wide* (~1 octave)
    smoothing on a log-frequency axis, with valley filling, gives the spectral envelope.
    Excess = local − envelope (dB).
 4. **Harmonic guard:** a per-frame cepstral pitch estimate widens the narrow smoothing to ≥ 0.42 × f0
    in voiced frames, so individual voice harmonics are never mistaken for resonances.
-5. Cut = Depth × smoothstep((excess − T(Sensitivity)) / 6 dB), never deeper than the excess,
+5. Cut = Depth × smoothstep((excess − T(Sensitivity + sensitivity-curve offset at that frequency)) / 6 dB),
+   never deeper than the excess,
    weighted by the priority curve and the threshold floor, then attack/release per frequency.
 6. Zero-phase gains interpolated back to FFT bins.
 

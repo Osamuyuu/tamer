@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Tamer VERSION 1.1.1)
+project(Tamer VERSION 1.3.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,7 @@ target_sources(Tamer
         Source/Params.cpp
         Source/Presets.cpp
         Source/PluginProcessor.cpp
+        Source/TamerTheme.cpp
         Source/TamerLookAndFeel.cpp
         Source/SpectrumView.cpp
         Source/PluginEditor.cpp)
@@ -100,6 +101,7 @@ if(TAMER_BUILD_TOOLS)
         Source/Params.cpp
         Source/Presets.cpp
         Source/PluginProcessor.cpp
+        Source/TamerTheme.cpp
         Source/TamerLookAndFeel.cpp
         Source/SpectrumView.cpp
         Source/PluginEditor.cpp)

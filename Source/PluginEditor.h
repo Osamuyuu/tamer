@@ -13,6 +13,7 @@ public:
     Knob (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, const juce::String& title,
           bool bipolar = false);
     void resized() override;
+    void applyThemeColours();
 
 private:
     void refreshValue();
@@ -56,7 +57,17 @@ private:
     std::function<void()> cancel;
 };
 
-class TamerAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
+/** Settings (gear) button: opens the theme menu. */
+class GearButton : public juce::Button
+{
+public:
+    GearButton() : juce::Button ("Settings") {}
+    void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
+};
+
+class TamerAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                  private juce::Timer,
+                                  private juce::ChangeListener
 {
 public:
     explicit TamerAudioProcessorEditor (TamerAudioProcessor&);
@@ -66,15 +77,25 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
+    // Gear-button menu. Public so the UI test can build and answer it without opening a window.
+    juce::PopupMenu createSettingsMenu() const;
+    void settingsMenuChosen (int result);
+
 private:
     void timerCallback() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme changed (any Tamer window)
+    void applyTheme();
+    void applyThemeColours();
+    void showSettingsMenu();
     void refreshPresetBox();
     void openSaveOverlay();
     void closeSaveOverlay();
 
     TamerAudioProcessor& proc;
+    juce::SharedResourcePointer<tamer::ThemeManager> theme;   // before lnf: loads the saved theme first
     tamer::TamerLookAndFeel lnf;
 
+    GearButton gearButton;
     juce::ComboBox presetBox;
     juce::TextButton prevButton { "<" }, nextButton { ">" }, saveButton { "Save" };
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
@@ -98,6 +119,10 @@ private:
     juce::Slider linkSlider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> linkAttachment;
+
+    juce::TextButton scButton { "SC" }, listenButton { "Listen" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> scAttachment, listenAttachment;
+    double lastScSignalMs = 0.0;
 
     std::unique_ptr<SaveOverlay> saveOverlay;
     int lastPresetIndex = -2;

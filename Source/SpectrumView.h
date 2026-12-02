@@ -6,11 +6,16 @@
 
 #include "PluginProcessor.h"
 
-/** Main display: input spectrum, applied reduction, threshold line (drag),
-    priority curve with draggable nodes (double-click add/remove, wheel = width, right-click = type). */
+/** Main display: input spectrum, applied reduction, threshold line (drag), and two editable curves:
+    Amount (priority, 0..200 %) and Sensitivity (offset to the Sensitivity knob, -100..+100 %).
+    The curve being edited is picked with the two buttons above the plot; its nodes can be dragged,
+    double-click adds / removes, wheel = width, right-click = type / delete. */
 class SpectrumView : public juce::Component
 {
 public:
+    enum class Curve { Amount = 0, Sens = 1 };
+    enum class ScStatus { Off, Active, Listening, NotConnected, Silent };
+
     explicit SpectrumView (TamerAudioProcessor&);
 
     void paint (juce::Graphics&) override;
@@ -27,12 +32,20 @@ public:
     /** Called from the editor timer. */
     void tick();
 
+    void setCurve (Curve);
+    Curve getCurve() const noexcept { return curve; }
+    void setSidechainStatus (ScStatus);
+    ScStatus getSidechainStatus() const noexcept { return scStatus; }
+
     // geometry hooks for the automated UI test (tools/TamerUiShot.cpp)
-    juce::Point<float> testNodePos (int i) const { return nodePos (i); }
+    juce::Point<float> testNodePos (int i) const { return nodePos (Curve::Amount, i); }
+    juce::Point<float> testSensNodePos (int i) const { return nodePos (Curve::Sens, i); }
     float testYForDb (float db) const { return yForDb (db); }
     float testXForFreq (float f) const { return xForFreq (f); }
     float testYForW (float w) const { return yForW (w); }
+    float testYForSens (float offset) const { return yForW (1.0f + offset / 100.0f); }
     juce::Rectangle<float> testPlot() const { return plot; }
+    juce::Button& testCurveButton (Curve c) { return c == Curve::Amount ? amountButton : sensButton; }
 
 private:
     struct NodeRefs
@@ -47,8 +60,15 @@ private:
     static float plain (const juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getValue()); }
     static void setPlain (juce::RangedAudioParameter* p, float v) { p->setValueNotifyingHost (p->convertTo0to1 (v)); }
 
-    tamer::NodeParams nodeParams (int i) const;
-    void allNodeParams (tamer::NodeParams* out) const;
+    static int numNodes (Curve c) noexcept { return c == Curve::Amount ? tamer::kNumNodes : tamer::kNumSensNodes; }
+    const NodeRefs& refs (Curve c, int i) const noexcept { return c == Curve::Amount ? nodes[i] : sensNodes[i]; }
+    tamer::NodeParams nodeParams (Curve, int i) const;
+    void allNodeParams (Curve, tamer::NodeParams* out) const;
+
+    // node value <-> the shared vertical "priority" axis (Amount 100 % and Sensitivity 0 sit on the same line)
+    static float valueToW (Curve c, float amt) noexcept { return c == Curve::Amount ? amt / 100.0f : 1.0f + amt / 100.0f; }
+    static float wToValue (Curve c, float w) noexcept;
+    static float cornerFactor (Curve, const tamer::NodeParams&) noexcept;
 
     float xForFreq (float f) const;
     float freqForX (float x) const;
@@ -57,17 +77,24 @@ private:
     float yForW (float w) const;
     float wForY (float y) const;
     float tiltDb (float f) const;
-    juce::Point<float> nodePos (int i) const;
-    int hitNode (juce::Point<float> p) const;
+    juce::Point<float> nodePos (Curve, int i) const;
+    int hitNode (juce::Point<float> p) const;   // on the curve being edited
     bool nearThreshold (juce::Point<float> p) const;
     void showNodeMenu (int i);
+    void drawCurve (juce::Graphics&, Curve, bool active) const;
 
     TamerAudioProcessor& proc;
     NodeRefs nodes[tamer::kNumNodes];
+    NodeRefs sensNodes[tamer::kNumSensNodes];
     juce::RangedAudioParameter* threshP = nullptr;
     juce::RangedAudioParameter* slopeP = nullptr;
 
+    juce::TextButton amountButton { "Amount" }, sensButton { "Sensitivity" };
+    Curve curve = Curve::Amount;
+    ScStatus scStatus = ScStatus::Off;
+
     juce::Rectangle<float> plot;
+    juce::Rectangle<int> header;
     int G = 0;
     std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {};
     double lastTickMs = 0.0;

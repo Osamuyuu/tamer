@@ -91,6 +91,41 @@ double nodeWeightAt (double freqHz, const NodeParams* nodes, int numNodes) noexc
     return std::min (std::max (W, 0.0), 2.0);
 }
 
+double sensOffsetAt (double freqHz, const NodeParams* nodes, int numNodes) noexcept
+{
+    double off = 0.0;
+    const double gg = std::max (freqHz, 1.0);
+
+    for (int i = 0; i < numNodes; ++i)
+    {
+        const auto& n = nodes[i];
+        if (! n.on)
+            continue;
+
+        const double w = std::max ((double) n.width, 0.05);
+        const double x = std::log2 (gg / (double) n.freq);
+        double shape;
+
+        if (n.type == SensLowShelf)
+        {
+            const double a = std::min (std::max ((x + w / 2.0) / w, 0.0), 1.0);
+            shape = 0.5 * (1.0 + std::cos (kPi * a));   // full below, none above
+        }
+        else if (n.type == SensHighShelf)
+        {
+            const double a = std::min (std::max ((x + w / 2.0) / w, 0.0), 1.0);
+            shape = 0.5 * (1.0 - std::cos (kPi * a));   // none below, full above
+        }
+        else
+        {
+            const double s = w / 2.3548;
+            shape = std::exp (-0.5 * (x / s) * (x / s));
+        }
+        off += (double) n.amt * shape;
+    }
+    return std::min (std::max (off, -100.0), 100.0);
+}
+
 //==============================================================================
 class Engine::Builder : public juce::Thread
 {
@@ -189,13 +224,17 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
         Rch[c].assign ((size_t) G, 0.0f);
         own[c].s.assign ((size_t) nb, 0.0f);
         own[c].r.assign ((size_t) G, 0.0f);
+        scFifo[c].assign ((size_t) H, 0.0f);
+        scInBuf[c].assign ((size_t) N, 0.0f);
+        scLine[c].assign ((size_t) N, 0.0f);
     }
+    scFft.assign ((size_t) (2 * N), 0.0f);
     shared.s.assign ((size_t) nb, 0.0f);
     shared.r.assign ((size_t) G, 0.0f);
 
     for (auto* v : { &Pmean, &Rb })
         v->assign ((size_t) nb, 0.0f);
-    for (auto* v : { &Pg, &tmpG, &Sn, &sw0, &Snf, &Sw, &Rs, &dispPg, &W, &floorDb })
+    for (auto* v : { &Pg, &tmpG, &Sn, &sw0, &Snf, &Sw, &Rs, &dispPg, &W, &floorDb, &Tg })
         v->assign ((size_t) G, 0.0f);
 
     // harmonic guard (cepstrum) constants, as in tamer_dsp.harmonic_spacing
@@ -224,11 +263,13 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
     sBypass.reset (sampleRate, 0.02);
     sDelta.reset (sampleRate, 0.02);
     sAuto.reset (sampleRate, 0.05);
+    sListen.reset (sampleRate, 0.02);
     sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, initial.mix) / 100.0f);
     sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (initial.outputDb));
     sBypass.setCurrentAndTargetValue (initial.bypass ? 1.0f : 0.0f);
     sDelta.setCurrentAndTargetValue (initial.delta ? 1.0f : 0.0f);
     sAuto.setCurrentAndTargetValue (initial.autoGain ? 1.0f : 0.0f);
+    sListen.setCurrentAndTargetValue (initial.sidechain && initial.scListen ? 1.0f : 0.0f);
 
     for (int c = 0; c < kMaxChannels; ++c)
     {
@@ -257,6 +298,9 @@ void Engine::reset() noexcept
         std::fill (outAcc[c].begin(), outAcc[c].end(), 0.0f);
         std::fill (outFifo[c].begin(), outFifo[c].end(), 0.0f);
         std::fill (dryLine[c].begin(), dryLine[c].end(), 0.0f);
+        std::fill (scFifo[c].begin(), scFifo[c].end(), 0.0f);
+        std::fill (scInBuf[c].begin(), scInBuf[c].end(), 0.0f);
+        std::fill (scLine[c].begin(), scLine[c].end(), 0.0f);
         std::fill (own[c].r.begin(), own[c].r.end(), 0.0f);
         own[c].init = false;
     }
@@ -310,7 +354,6 @@ void Engine::updateCoefficients() noexcept
     aa = (float) (1.0 - std::exp (-hopS / std::max ((double) params.attack, 0.01) * 1000.0));
     ar = (float) (1.0 - std::exp (-hopS / std::max ((double) params.release, 0.01) * 1000.0));
     detA = (float) std::exp (-hopS / kDetTauMs * 1000.0);
-    T = thresholdFromSensitivity (params.sens);
     depth = std::max (params.depth, 0.0f);
 }
 
@@ -321,16 +364,19 @@ void Engine::recomputeCurves() noexcept
         const double f = grid.g[(size_t) i];
         W[(size_t) i] = (float) nodeWeightAt (f, params.nodes, kNumNodes);
         floorDb[(size_t) i] = (float) (params.thresh - params.slope * std::log2 (std::max (f, 20.0) / 1000.0));
+        Tg[(size_t) i] = thresholdFromSensitivity ((float) ((double) params.sens
+                                                             + sensOffsetAt (f, params.sensNodes, kNumSensNodes)));
     }
 }
 
 void Engine::setParams (const EngineParams& p) noexcept
 {
-    bool coef = p.attack != params.attack || p.release != params.release
-             || p.sens != params.sens || p.depth != params.depth;
-    bool curves = p.thresh != params.thresh || p.slope != params.slope;
+    bool coef = p.attack != params.attack || p.release != params.release || p.depth != params.depth;
+    bool curves = p.thresh != params.thresh || p.slope != params.slope || p.sens != params.sens;
     for (int i = 0; i < kNumNodes; ++i)
         curves = curves || ! (p.nodes[i] == params.nodes[i]);
+    for (int i = 0; i < kNumSensNodes; ++i)
+        curves = curves || ! (p.sensNodes[i] == params.sensNodes[i]);
 
     if (p.q != params.q)
         requestedQ.store (p.q);
@@ -347,10 +393,12 @@ void Engine::setParams (const EngineParams& p) noexcept
     sBypass.setTargetValue (p.bypass ? 1.0f : 0.0f);
     sDelta.setTargetValue (p.delta ? 1.0f : 0.0f);
     sAuto.setTargetValue (p.autoGain ? 1.0f : 0.0f);
+    sListen.setTargetValue (p.sidechain && p.scListen ? 1.0f : 0.0f);
 }
 
 //==============================================================================
-void Engine::process (float* const* ch, int numChannels, int numSamples) noexcept
+void Engine::process (float* const* ch, int numChannels, int numSamples,
+                      const float* const* sc, int numScChannels) noexcept
 {
     if (! prepared || numChannels <= 0)
         return;
@@ -359,6 +407,7 @@ void Engine::process (float* const* ch, int numChannels, int numSamples) noexcep
     const int nC = std::min (numChannels, numCh);
     const bool stereo = numCh == 2;
     const bool ms = params.midSide && stereo;
+    const int nSc = sc != nullptr ? std::min (numScChannels, kMaxChannels) : 0;
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -375,6 +424,26 @@ void Engine::process (float* const* ch, int numChannels, int numSamples) noexcep
         if (stereo)
             inFifo[1][(size_t) fifoPos] = p1;
 
+        // sidechain mapped onto the main layout (mono into stereo feeds both, stereo into mono is summed)
+        float s0 = 0.0f, s1 = 0.0f;
+        if (nSc > 0)
+        {
+            const float sa = sc[0][i];
+            const float sb = nSc > 1 ? sc[1][i] : sa;
+            if (stereo)
+            {
+                s0 = sa;
+                s1 = sb;
+            }
+            else
+            {
+                s0 = nSc > 1 ? 0.5f * (sa + sb) : sa;
+            }
+        }
+        scFifo[0][(size_t) fifoPos] = ms ? 0.5f * (s0 + s1) : s0;
+        if (stereo)
+            scFifo[1][(size_t) fifoPos] = ms ? 0.5f * (s0 - s1) : s1;
+
         float w0 = outFifo[0][(size_t) fifoPos];
         float w1 = stereo ? outFifo[1][(size_t) fifoPos] : 0.0f;
         if (ms)
@@ -389,6 +458,11 @@ void Engine::process (float* const* ch, int numChannels, int numSamples) noexcep
         dryLine[0][(size_t) dryPos] = a;
         if (stereo)
             dryLine[1][(size_t) dryPos] = b;
+        const float l0 = scLine[0][(size_t) dryPos];   // sidechain delayed like the dry path (Listen)
+        const float l1 = stereo ? scLine[1][(size_t) dryPos] : 0.0f;
+        scLine[0][(size_t) dryPos] = s0;
+        if (stereo)
+            scLine[1][(size_t) dryPos] = s1;
         if (++dryPos == N)
             dryPos = 0;
 
@@ -397,6 +471,7 @@ void Engine::process (float* const* ch, int numChannels, int numSamples) noexcep
         const float byp = sBypass.getNextValue();
         const float del = sDelta.getNextValue();
         const float autoBlend = sAuto.getNextValue();
+        const float lis = sListen.getNextValue();
 
         const float m0 = (1.0f - mix) * d0 + mix * w0;
         const float m1 = stereo ? (1.0f - mix) * d1 + mix * w1 : 0.0f;
@@ -421,17 +496,18 @@ void Engine::process (float* const* ch, int numChannels, int numSamples) noexcep
             updateAutoGain();
         const float ag = 1.0f + (agNow - 1.0f) * autoBlend;
 
-        auto combine = [&] (float d, float w, float m) noexcept
+        auto combine = [&] (float d, float w, float m, float l) noexcept
         {
             const float normal = m * ag * gain;
             const float removed = mix * (d - w) * gain;
-            const float o = normal + (removed - normal) * del;
-            return o + (d - o) * byp;
+            float o = normal + (removed - normal) * del;
+            o += (l - o) * lis;              // sidechain Listen
+            return o + (d - o) * byp;        // bypass wins over everything
         };
 
-        ch[0][i] = combine (d0, w0, m0);
+        ch[0][i] = combine (d0, w0, m0, l0);
         if (nC > 1)
-            ch[1][i] = combine (d1, w1, m1);
+            ch[1][i] = combine (d1, w1, m1, l1);
 
         if (++fifoPos == H)
         {
@@ -449,6 +525,7 @@ void Engine::processFrame() noexcept
 
     const int N = grid.N, H = grid.H, nb = grid.nb, G = grid.G;
     const float ps = (float) grid.pscale;
+    const bool useSc = params.sidechain;
 
     for (int c = 0; c < numCh; ++c)
     {
@@ -462,10 +539,26 @@ void Engine::processFrame() noexcept
         std::fill (fb + N, fb + 2 * N, 0.0f);
         fft->performRealOnlyForwardTransform (fb, true);
 
+        // detection input: this channel, or the sidechain's matching channel
+        float* sb = scInBuf[c].data();
+        std::memmove (sb, sb + H, sizeof (float) * (size_t) (N - H));
+        std::memcpy (sb + (N - H), scFifo[c].data(), sizeof (float) * (size_t) H);
+
+        const float* src = fb;
+        if (useSc)
+        {
+            float* tb = scFft.data();
+            for (int k = 0; k < N; ++k)
+                tb[k] = sb[k] * grid.win[(size_t) k];
+            std::fill (tb + N, tb + 2 * N, 0.0f);
+            fft->performRealOnlyForwardTransform (tb, true);
+            src = tb;
+        }
+
         float* Pc = P[c].data();
         for (int k = 0; k < nb; ++k)
         {
-            const float re = fb[2 * k], im = fb[2 * k + 1];
+            const float re = src[2 * k], im = src[2 * k + 1];
             Pc[k] = (re * re + im * im) * ps;
         }
     }
@@ -601,7 +694,7 @@ void Engine::detect (Detector& d, const float* Pin, float* Rout, const KernelSet
     {
         const float E = Sn[(size_t) i] - Sw[(size_t) i];
         const float Epos = std::max (E, 0.0f);
-        const float u = juce::jlimit (0.0f, 1.0f, (E - T) / kRampDb);
+        const float u = juce::jlimit (0.0f, 1.0f, (E - Tg[(size_t) i]) / kRampDb);
         float R = std::min (depth * u * u * (3.0f - 2.0f * u), Epos);
         float fl = juce::jlimit (0.0f, 1.0f, (Sn[(size_t) i] - floorDb[(size_t) i]) / kFloorRampDb);
         fl = fl * fl * (3.0f - 2.0f * fl);

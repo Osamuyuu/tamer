@@ -23,6 +23,7 @@ public:
     bool saveUser (const juce::String& name);
 
     static juce::File getUserDirectory();
+    static void setUserDirectoryForTesting (const juce::File&);   // keeps the user's real presets untouched
 
 private:
     void resetToDefaults();

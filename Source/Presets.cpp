@@ -38,10 +38,23 @@ PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s) : state (s)
     refresh();
 }
 
+static juce::File& userDirectoryOverride()
+{
+    static juce::File dir;
+    return dir;
+}
+
 juce::File PresetManager::getUserDirectory()
 {
+    if (userDirectoryOverride() != juce::File())
+        return userDirectoryOverride();
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                .getChildFile ("Tamer").getChildFile ("Presets");
+}
+
+void PresetManager::setUserDirectoryForTesting (const juce::File& dir)
+{
+    userDirectoryOverride() = dir;
 }
 
 void PresetManager::refresh()

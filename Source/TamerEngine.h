@@ -15,10 +15,12 @@ namespace tamer
 {
 
 constexpr int kNumNodes = 6;
+constexpr int kNumSensNodes = 4;
 constexpr int kMaxGrid = 512;
 constexpr int kMaxChannels = 2;
 
 enum NodeType { NodeBell = 0, NodeLowCut = 1, NodeHighCut = 2 };
+enum SensNodeType { SensBell = 0, SensLowShelf = 1, SensHighShelf = 2 };
 
 struct NodeParams
 {
@@ -37,7 +39,10 @@ struct EngineParams
     float depth = 6.0f, sens = 50.0f, q = 50.0f, attack = 5.0f, release = 80.0f;
     float thresh = -90.0f, slope = 0.0f, mix = 100.0f, outputDb = 0.0f, link = 100.0f;
     bool delta = false, bypass = false, midSide = false, autoGain = false;
+    bool sidechain = false;   // detect on the sidechain input, cut the main input
+    bool scListen = false;    // output the sidechain input (only while sidechain is on)
     NodeParams nodes[kNumNodes];
+    NodeParams sensNodes[kNumSensNodes];   // type: SensNodeType, amt: sensitivity offset in % (-100..100)
 };
 
 /** RBJ biquad, transposed direct form II, double precision (same structure as scipy lfilter). */
@@ -56,6 +61,10 @@ struct Biquad
 
 /** Priority curve: product of node shapes, clipped to [0, 2]. Shared by engine and GUI. */
 double nodeWeightAt (double freqHz, const NodeParams* nodes, int numNodes) noexcept;
+
+/** Sensitivity curve: sum of the node offsets in % (Bell / Low Shelf / High Shelf), clipped to [-100, 100].
+    The Sensitivity knob plus this offset (clipped to 0..100) sets the detection threshold per frequency. */
+double sensOffsetAt (double freqHz, const NodeParams* nodes, int numNodes) noexcept;
 
 /** Threshold (excess above the spectral envelope, dB) where cutting starts. */
 inline float thresholdFromSensitivity (float sens) noexcept
@@ -108,8 +117,10 @@ public:
     /** Real-time safe. Call at the start of every block. */
     void setParams (const EngineParams& p) noexcept;
 
-    /** Real-time safe, in place. */
-    void process (float* const* channels, int numChannels, int numSamples) noexcept;
+    /** Real-time safe, in place. sidechain: optional detection input (1 or 2 channels, same length);
+        a stereo sidechain feeding a mono main is summed, a mono one feeding a stereo main feeds both. */
+    void process (float* const* channels, int numChannels, int numSamples,
+                  const float* const* sidechain = nullptr, int numSidechainChannels = 0) noexcept;
 
     /** GUI thread: copies the latest analysis frame, returns false if nothing new. */
     bool fetchDisplay (DisplayFrame& out) noexcept;
@@ -145,19 +156,21 @@ private:
     std::unique_ptr<Builder> builder;
 
     EngineParams params;
-    float T = 3.25f, depth = 6.0f, aa = 0.0f, ar = 0.0f, detA = 0.0f;
-    std::vector<float> W, floorDb;
+    float depth = 6.0f, aa = 0.0f, ar = 0.0f, detA = 0.0f;
+    std::vector<float> W, floorDb, Tg;   // per grid point: priority weight, level floor, detection threshold
 
     int fifoPos = 0, dryPos = 0;
     std::vector<float> inFifo[kMaxChannels], inBuf[kMaxChannels], outAcc[kMaxChannels],
                        outFifo[kMaxChannels], dryLine[kMaxChannels], fftBuf[kMaxChannels], P[kMaxChannels];
+    // sidechain: always buffered (so switching it on has full history), analysed only while on
+    std::vector<float> scFifo[kMaxChannels], scInBuf[kMaxChannels], scLine[kMaxChannels], scFft;
     std::vector<float> Pmean, Pg, tmpG, Sn, sw0, Snf, Sw, Rs, Rb, dispPg;
     std::vector<float> Rown[kMaxChannels], Rch[kMaxChannels];
     std::vector<float> cep, LP, taper;
     int cepK = 0, qmin = 0, qmax = 0;
     Detector shared, own[kMaxChannels];
 
-    juce::SmoothedValue<float> sMix, sGain, sBypass, sDelta, sAuto;
+    juce::SmoothedValue<float> sMix, sGain, sBypass, sDelta, sAuto, sListen;
     TripleBuffer<DisplayFrame> disp;
 
     // auto gain: slow K-weighted loudness match of the mixed output to the dry input (see tamer_ref.auto_gain)
