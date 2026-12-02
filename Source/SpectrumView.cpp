@@ -204,12 +204,22 @@ bool SpectrumView::nearThreshold (juce::Point<float> p) const
 //==============================================================================
 void SpectrumView::tick()
 {
+    // Analysis frames arrive in bursts when the host processes large buffers: update the curves only when a new
+    // frame arrived (falling by the time since the last update) and hold them in between; with no frames for a
+    // while (transport stopped) they fall normally. Repaint every tick for mouse feedback.
     const double now = juce::Time::getMillisecondCounterHiRes();
-    const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.2, (now - lastTickMs) / 1000.0) : 0.0f;
-    lastTickMs = now;
-
     DisplayFrame f;
     const bool fresh = proc.engine.fetchDisplay (f);
+    if (fresh)
+        lastFrameMs = now;
+    if (! fresh && now - lastFrameMs < 250.0)
+    {
+        repaint();
+        return;
+    }
+    const float dt = lastUpdateMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastUpdateMs) / 1000.0) : 0.0f;
+    lastUpdateMs = now;
+
     if (fresh)
     {
         if (f.G != G)

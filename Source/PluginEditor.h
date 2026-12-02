@@ -31,13 +31,15 @@ public:
     explicit MeterView (TamerAudioProcessor& p) : proc (p) {}
     void tick();
     void paint (juce::Graphics&) override;
+    float testLevel (int i) const noexcept { return level[i]; }   // UI test
 
 private:
     TamerAudioProcessor& proc;
     float level[4] { -100.0f, -100.0f, -100.0f, -100.0f };
     float hold[4] { -100.0f, -100.0f, -100.0f, -100.0f };
     double holdUntil[4] {};
-    double lastMs = 0.0;
+    double lastUpdateMs = 0.0, lastFreshMs = 0.0;
+    juce::uint32 lastBlocks = 0;
 };
 
 /** Small in-editor dialog for naming a user preset (no modal windows inside the host). */

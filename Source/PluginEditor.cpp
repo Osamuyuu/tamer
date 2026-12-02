@@ -70,9 +70,19 @@ void Knob::resized()
 //==============================================================================
 void MeterView::tick()
 {
+    // Hosts hand audio over in bursts (Studio One with a large buffer: several blocks at once, then nothing for
+    // tens of ms). Move the meters only when new audio arrived, falling by the time since the last update;
+    // between bursts keep what is shown. With no audio for a while (transport stopped) they fall normally.
     const double now = juce::Time::getMillisecondCounterHiRes();
-    const float dt = lastMs > 0.0 ? (float) juce::jlimit (0.0, 0.2, (now - lastMs) / 1000.0) : 0.0f;
-    lastMs = now;
+    const auto blocks = proc.blockCount.load();
+    const bool fresh = blocks != lastBlocks;
+    lastBlocks = blocks;
+    if (fresh)
+        lastFreshMs = now;
+    else if (now - lastFreshMs < 250.0)
+        return;
+    const float dt = lastUpdateMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastUpdateMs) / 1000.0) : 0.0f;
+    lastUpdateMs = now;
 
     const float v[4] = { proc.inPeak[0].exchange (0.0f), proc.inPeak[1].exchange (0.0f),
                          proc.outPeak[0].exchange (0.0f), proc.outPeak[1].exchange (0.0f) };

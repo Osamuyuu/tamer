@@ -53,6 +53,7 @@ public:
     std::atomic<float> scPeak { 0.0f };        // sidechain peak since the editor last read it
     std::atomic<int> scChannels { 0 };         // channels the host currently feeds to the sidechain bus
     std::atomic<int> scBlocks { 0 };           // processed blocks (lets the editor tell "no audio running")
+    std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its meters on new audio
     int uiWidth = 1120, uiHeight = 680;
     int uiCurveMode = 0;                       // editor: which curve is being edited (0 amount, 1 sensitivity)
 

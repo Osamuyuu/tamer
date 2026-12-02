@@ -490,6 +490,58 @@ int main (int argc, char* argv[])
         }
     }
 
+    // 15) a DAW that hands over audio in bursts (large buffer, e.g. 4 x 512 samples at once, then ~46 ms of
+    //     nothing): a steady tone must give a steady meter and spectrum, not a display that sags between bursts
+    {
+        MeterView* mv = nullptr;
+        for (auto* c : ed->getChildren())
+            if (auto* m = dynamic_cast<MeterView*> (c))
+                mv = m;
+        auto* sv2 = findView();
+        check ("bursty host: views found", mv != nullptr && sv2 != nullptr ? 1.0f : 0.0f, 1.0f, 0.0f);
+        if (mv != nullptr && sv2 != nullptr)
+        {
+            proc->presets.load (0);
+            settle();
+            const int n = (int) (sr * 4.0);
+            AudioBuffer<float> tone (nCh, n);
+            for (int i = 0; i < n; ++i)
+                for (int c = 0; c < nCh; ++c)
+                    tone.setSample (c, i, 0.25f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * i / sr));
+            std::vector<float> meterSeen, specSeen;
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            const int burstMs = (int) (4.0 * block * 1000.0 / sr);
+            int pos = 0, burst = 0;
+            while (pos + 4 * block <= n)
+            {
+                for (int b = 0; b < 4; ++b, pos += block)
+                {
+                    for (int c = 0; c < nCh; ++c)
+                        buf.copyFrom (c, 0, tone, c, pos, block);
+                    proc->processBlock (buf, midi);
+                }
+                for (int k = 0; k < 6; ++k)
+                {
+                    MessageManager::getInstance()->runDispatchLoopUntil (burstMs / 6);
+                    if (burst >= 30)
+                    {
+                        meterSeen.push_back (mv->testLevel (0));
+                        specSeen.push_back (sv2->testSpecAt (1000.0f));
+                    }
+                }
+                ++burst;
+            }
+            auto range = [] (const std::vector<float>& v) { return *std::max_element (v.begin(), v.end()) - *std::min_element (v.begin(), v.end()); };
+            say ("    meter " + String (*std::min_element (meterSeen.begin(), meterSeen.end()), 2) + " .. "
+                 + String (*std::max_element (meterSeen.begin(), meterSeen.end()), 2) + " dB, spectrum at 1 kHz "
+                 + String (*std::min_element (specSeen.begin(), specSeen.end()), 2) + " .. "
+                 + String (*std::max_element (specSeen.begin(), specSeen.end()), 2) + " dB");
+            check ("bursty host: IN meter holds still (range dB)", range (meterSeen), 0.0f, 0.2f);
+            check ("bursty host: spectrum at the tone holds still (range dB)", range (specSeen), 0.0f, 0.6f);
+        }
+    }
+
     // 14) themes (gear menu): Sakura by default, a switch reaches every open Tamer window, the choice is saved
     {
         using tamer::ThemeId;

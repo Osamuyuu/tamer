@@ -46,6 +46,14 @@ public:
     float testYForSens (float offset) const { return yForW (1.0f + offset / 100.0f); }
     juce::Rectangle<float> testPlot() const { return plot; }
     juce::Button& testCurveButton (Curve c) { return c == Curve::Amount ? amountButton : sensButton; }
+    float testSpecAt (float hz) const
+    {
+        int best = 0;
+        for (int i = 1; i < G; ++i)
+            if (std::abs (freq[(size_t) i] - hz) < std::abs (freq[(size_t) best] - hz))
+                best = i;
+        return spec[(size_t) best];
+    }
 
 private:
     struct NodeRefs
@@ -97,7 +105,7 @@ private:
     juce::Rectangle<int> header;
     int G = 0;
     std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {};
-    double lastTickMs = 0.0;
+    double lastUpdateMs = 0.0, lastFrameMs = 0.0;
 
     enum class Drag { None, Node, Thresh };
     Drag drag = Drag::None;

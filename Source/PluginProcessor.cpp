@@ -157,6 +157,7 @@ void TamerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
     for (int c = 0; c < nCh; ++c)
         storeMax (outPeak[c], main.getMagnitude (c, 0, n));
+    blockCount.fetch_add (1);
 }
 
 juce::AudioProcessorParameter* TamerAudioProcessor::getBypassParameter() const
