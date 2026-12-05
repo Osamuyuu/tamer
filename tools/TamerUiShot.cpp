@@ -1810,6 +1810,16 @@ int main (int argc, char* argv[])
             expect ("gr: the label reads Max ... dB @ ... (" + v->testGrLabelText() + ")",
                     v->testGrLabelText().startsWith ("Max -") && v->testGrLabelText().contains (" dB @ ") && ! v->testGrLabelArea().isEmpty());
             expect ("gr: the label is inside the plot", v->testPlot().contains (v->testGrLabelArea()));
+            {
+                // the label explains itself in a tooltip; the rest of the plot has none
+                const auto c = v->testGrLabelArea().getCentre();
+                v->mouseMove (evOn (v, c, c, 0, false));
+                expect ("gr: the Max label has a tooltip (" + v->getTooltip() + ")", v->getTooltip().isNotEmpty());
+                const Point<float> away { v->testPlot().getCentreX(), v->testPlot().getCentreY() + 60.0f };
+                v->mouseMove (evOn (v, away, away, 0, false));
+                expect ("gr: ... and no tooltip elsewhere in the plot", v->getTooltip().isEmpty());
+                v->mouseExit (evOn (v, away, away, 0, false));
+            }
             MessageManager::getInstance()->runDispatchLoopUntil (500);   // no audio: the live curve falls, the hold stays
             check ("gr: the hold stays when the audio stops", v->testGrPeakDb(), pk, 0.0f);
             {

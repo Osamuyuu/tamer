@@ -112,6 +112,13 @@ void SpectrumView::stopDrag()
     dragNode = -1;
 }
 
+juce::String SpectrumView::getTooltip()
+{
+    if (mouseInside && drag == Drag::None && ! grLabelArea.isEmpty() && grLabelArea.contains (mousePos))
+        return ko (u8"가장 많이 깎인 양과 그 주파수. 클릭하면 지우고 다시 기록");
+    return {};
+}
+
 void SpectrumView::resetGrPeak()
 {
     redMax.fill (0.0f);

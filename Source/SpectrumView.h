@@ -22,7 +22,8 @@ namespace tamer
     The curve being edited is picked with the two buttons above the plot; its nodes can be dragged,
     double-click adds / removes, wheel = width, right-click = type / delete.
     Alt (Option on a Mac) + press and hold anywhere in the plot = Band Listen (drag = frequency, wheel = width). */
-class SpectrumView : public juce::Component
+class SpectrumView : public juce::Component,
+                     public juce::TooltipClient
 {
 public:
     enum class Curve { Amount = 0, Sens = 1 };
@@ -42,6 +43,9 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    /** Tooltip over the "Max ..." label (what a click on it does); nothing elsewhere in the plot. */
+    juce::String getTooltip() override;
 
     /** Called from the editor timer. */
     void tick();
