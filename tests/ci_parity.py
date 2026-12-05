@@ -1,7 +1,8 @@
 """CI parity test: the built plug-in, hosted by TamerHost, must produce the same audio as the
 Python reference model (reference/tamer_ref.py). Uses synthetic signals only.
 After the parity cases come checks the reference model has no say in: the same render twice gives the same
-file, reset(), a stereo-mode switch in the middle, state save / restore, a state saved by 1.3.2, odd sample rates.
+file, Q changes in offline and real-time renders, reset(), a stereo-mode switch in the middle, state save / restore,
+a state saved by 1.3.2; and sample rates below 8 kHz against the reference model (VST3 only).
 
 usage: python tests/ci_parity.py <TamerHost executable> <Tamer.vst3 | Tamer.component> <work dir>
 exit code 0 = all cases pass
@@ -247,7 +248,9 @@ CASES = [
     # 1.4: an offline render started right after a Q change uses the new Q from the first sample
     ("Q changed right before an offline render, mono 44.1k", "voice_m44", PluginParams(q=85.0, depth=10.0), None,
      dict(late=["Q"])),
-    # 1.4: block sizes that are not a multiple of the hop, the real-time path, higher sample rates
+    # 1.4: block sizes that are not a multiple of the hop, real-time mode (with Q held this is the same audio as an
+    # offline render; a Q change in real time, which goes through the background builder, is checked further down),
+    # higher sample rates
     ("custom, fixed blocks of 300, stereo 48k", "voice_s48", custom(), None, dict(block=["--block", "300"])),
     ("defaults, fixed blocks of 4096, mono 44.1k", "voice_m44", PluginParams(), None, dict(block=["--block", "4096"])),
     ("defaults, real-time mode, stereo 44.1k", "voice_s44", PluginParams(), None, dict(block=RANDOM + ["--realtime"])),
@@ -352,6 +355,41 @@ else:
     report(44100 <= where <= 44100 + N + 4 * 512, "Q change in an offline render lands on its block",
            f"first differing sample {where} (changed at 44100, latency {N})")
 
+# Q automated with a new value every block (a ramp from 1 s to 2 s) in an offline render: the same file twice, and the
+# last value is in use afterwards (from 4 s on, the render equals one where Q jumped straight to that value at 2 s)
+RAMP = 86
+ramp = []
+for k in range(RAMP):
+    ramp += ["--at", str(44100 + k * 512), f"Q=@{0.2 + 0.6 * k / (RAMP - 1):.4f}"]
+ra, a = render("q_ramp_a", "voice_s44", ["--block", "512", "Depth=@0.5"] + ramp)
+rb, b = render("q_ramp_b", "voice_s44", ["--block", "512", "Depth=@0.5"] + ramp)
+rc, c = render("q_jump", "voice_s44", ["--block", "512", "Depth=@0.5", "--at", str(44100 + (RAMP - 1) * 512), "Q=@0.8000"])
+if a is None or b is None or c is None:
+    report(False, "Q ramp (new value every block), offline: same file twice",
+           f"host exit {ra.returncode} / {rb.returncode} / {rc.returncode}")
+else:
+    diff = float(np.max(np.abs(a - b)))
+    report(diff == 0.0 and bool(np.all(np.isfinite(a))), "Q ramp (new value every block), offline: same file twice",
+           f"max difference {diff:.3g}")
+    err = db(float(np.max(np.abs(a[4 * 44100:] - c[4 * 44100:]))), float(np.max(np.abs(c))))
+    report(err < -100.0, "Q ramp, offline: the last value is in use afterwards",
+           f"from 4 s on {err:.1f} dB re peak off a jump to it")
+
+# real time: a Q change reaches the audio through the background builder. The render waits 0.3 s after the block with
+# the change (real time would go on meanwhile); from 4 s on it equals an offline render with the same change.
+r1, y1 = render("q_rt", "voice_s44", ["--block", "512", "--realtime", "Depth=@0.5", "--at", "44100", "Q=@0.9",
+                                      "--wait", "300"])
+r0, y0 = render("q_rt_held", "voice_s44", ["--block", "512", "--realtime", "Depth=@0.5"])
+rf, yf = render("q_rt_offline", "voice_s44", ["--block", "512", "Depth=@0.5", "--at", "44100", "Q=@0.9"])
+if y1 is None or y0 is None or yf is None:
+    report(False, "real time: a Q change reaches the audio", f"host exit {r1.returncode} / {r0.returncode} / {rf.returncode}")
+else:
+    changed = np.flatnonzero(np.max(np.abs(y1 - y0), axis=1) > 1e-7)
+    first = int(changed[0]) if len(changed) else -1
+    err = db(float(np.max(np.abs(y1[4 * 44100:] - yf[4 * 44100:]))), float(np.max(np.abs(yf))))
+    report(first >= 44100 and err < -100.0, "real time: a Q change reaches the audio",
+           f"first change at sample {first} (set at 44100), from 4 s on {err:.1f} dB re peak off the offline render")
+
 # a host reset between two passes: nothing of the first pass comes out afterwards. For an Audio Unit this is the
 # unit's reset alone; JUCE's VST3 hosting also deactivates and prepares the plug-in again, so for the VST3 it is
 # not reset() on its own (tools/TamerUiShot.cpp calls reset() directly)
@@ -409,15 +447,24 @@ if IS_VST3:
     bad = [f"{k}: {vals.get(k)} (want {v})" for k, v in want.items() if vals.get(k) != v]
     report(r.returncode == 0 and not bad, "state saved by 1.3.2 loads, Process back to Both", "; ".join(bad))
 
-    # sample rates below 8 kHz
+    # sample rates below 8 kHz, where the harmonic guard's 4 kHz band is above Nyquist: the same audio as the reference
+    # model (which reads no further than the spectrum either), three runs each (1.4.0 read past the spectrum: whatever
+    # was in memory there, at 3 kHz a crash)
     for base in ["voice_m6", "voice_m3"]:
+        x, fs = read(wav(base)), inputs[base][1]
+        ref = Engine(fs, x.shape[1], PluginParams(depth=10.0)).process(x)
         ok, detail = True, ""
         for k in range(3):
             r, y = render(f"{base}_{k}", base, ["--block", "512", "Depth=@0.5"])
             if y is None or not np.all(np.isfinite(y)):
                 ok, detail = False, f"run {k + 1}: host exit {r.returncode}"
                 break
-        report(ok, f"{inputs[base][1]} Hz sample rate: renders (3 runs)", detail)
+            worst = db(float(np.max(np.abs(y - ref))), max(float(np.max(np.abs(ref))), 1e-12))
+            detail = f"max err {worst:7.1f} dB re peak (run {k + 1})"
+            if not worst < -60.0:
+                ok = False
+                break
+        report(ok, f"{fs} Hz sample rate: same as the reference model (3 runs)", detail)
 
 print(f"{total} checks, " + ("ALL OK" if fails == 0 else f"{fails} FAILED"))
 sys.exit(1 if fails else 0)

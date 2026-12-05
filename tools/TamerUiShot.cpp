@@ -1353,7 +1353,7 @@ int main (int argc, char* argv[])
                         loudest > 0.01f);
                 check ("reset: Bypass on + reset() right after (Audio Unit) = Bypass on alone (max difference)", diff, 0.0f, 0.0f);
 
-                // once Bypass is on and its fade is over, a reset clears everything again
+                // the switch has had its one reset: the next one clears everything again
                 a.reset();
                 float tail = 0.0f;
                 for (int k = 0; k < 8; ++k)
@@ -1363,8 +1363,179 @@ int main (int argc, char* argv[])
                     tail = jmax (tail, ba.getMagnitude (0, block));
                 }
                 check ("reset: with Bypass settled, reset() still clears (peak with silence in)", tail, 0.0f, 0.0f);
+
+                // The same when audio keeps running between the switch and the reset (the parameter's listeners run
+                // in between, on the host's thread): by the reset the 20 ms fade is over, and the delayed dry signal
+                // Bypass plays must still not be cleared.
+                auto bypassThenReset = [&] (const std::function<void (TamerAudioProcessor&, AudioBuffer<float>&)>& switchBlock,
+                                            int resetAfter)
+                {
+                    TamerAudioProcessor x, y;
+                    for (auto* pr : { &x, &y })
+                    {
+                        pr->setPlayConfigDetails (nCh, nCh, sr, block);
+                        setN (*pr, "depth", 9.0f);
+                        pr->prepareToPlay (sr, block);
+                    }
+                    float d = 0.0f;
+                    for (int k = 0; k < 130; ++k)
+                    {
+                        const int pos = (k * block) % jmax (1, len - block);
+                        for (int c = 0; c < nCh; ++c)
+                        {
+                            ba.copyFrom (c, 0, in, c, pos, block);
+                            bb.copyFrom (c, 0, in, c, pos, block);
+                        }
+                        if (k == switchAt)
+                        {
+                            switchBlock (x, ba);   // switches x's Bypass on (and resets) in its own way, processes the block
+                            y.processBlock (bb, midi);
+                            y.apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+                        }
+                        else
+                        {
+                            if (resetAfter > 0 && k == switchAt + resetAfter)
+                                x.reset();
+                            x.processBlock (ba, midi);
+                            y.processBlock (bb, midi);
+                        }
+                        for (int c = 0; c < nCh; ++c)
+                            for (int i = 0; i < block; ++i)
+                                d = jmax (d, std::abs (ba.getSample (c, i) - bb.getSample (c, i)));
+                    }
+                    return d;
+                };
+                const int between = (int) std::ceil (0.02 * sr / block) + 1;   // blocks, together longer than the fade
+                check ("reset: Bypass on, " + String (between) + " blocks of audio, then reset() = Bypass on alone (max difference)",
+                       bypassThenReset ([&] (TamerAudioProcessor& x, AudioBuffer<float>& b)
+                                        {
+                                            x.processBlock (b, midi);
+                                            x.apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+                                        }, between), 0.0f, 0.0f);
+#ifndef TAMER_OLD_SOURCES
+                // ... and when the block that runs meanwhile has already read Bypass as off: processBlock's steps with the
+                // host's switch and reset between reading the parameters and processing
+                check ("reset: Bypass on + reset() while a block that read Bypass off runs = Bypass on alone (max difference)",
+                       bypassThenReset ([&] (TamerAudioProcessor& x, AudioBuffer<float>& b)
+                                        {
+                                            x.engine.setParams (x.readParams(), x.isNonRealtime());
+                                            x.apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+                                            x.reset();
+                                            x.engine.process (b.getArrayOfWritePointers(), nCh, block);
+                                        }, 0), 0.0f, 0.0f);
+
+                // a reset long after the switch is not part of it: it clears as always
+                {
+                    TamerAudioProcessor x;
+                    x.setPlayConfigDetails (nCh, nCh, sr, block);
+                    setN (x, "depth", 9.0f);
+                    x.prepareToPlay (sr, block);
+                    for (int k = 0; k < 72; ++k)
+                    {
+                        if (k == 64)
+                            x.apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+                        for (int c = 0; c < nCh; ++c)
+                            ba.copyFrom (c, 0, in, c, (k * block) % jmax (1, len - block), block);
+                        x.processBlock (ba, midi);
+                    }
+                    Thread::sleep ((int) TamerAudioProcessor::kBypassResetWindowMs + 100);
+                    x.reset();
+                    float late = 0.0f;
+                    for (int k = 0; k < 8; ++k)
+                    {
+                        ba.clear();
+                        x.processBlock (ba, midi);
+                        late = jmax (late, ba.getMagnitude (0, block));
+                    }
+                    check ("reset: Bypass on, reset() a while later still clears (peak with silence in)", late, 0.0f, 0.0f);
+                }
+#endif
             }
         }
+
+#ifndef TAMER_OLD_SOURCES
+        //----------------------------------------------------------------------
+        // An offline render with Q moving every block (automation): the render is the same twice, Q follows at most once
+        // per latency, the last value is in use one latency after Q stopped, and a replaced kernel set is freed at once
+        // (1.4.0 kept each one for a second: hundreds of MB in a fast bounce)
+        say ("offline Q automation:");
+        {
+            TamerAudioProcessor a, b;
+            for (auto* pr : { &a, &b })
+            {
+                pr->setPlayConfigDetails (nCh, nCh, sr, block);
+                pr->setNonRealtime (true);
+                setN (*pr, "depth", 10.0f);
+                pr->prepareToPlay (sr, block);
+            }
+            const int N = a.engine.getLatencySamples();
+            const int blocks = jmax (8, jmin (len, (int) (2.0 * sr)) / block);
+            AudioBuffer<float> ba (nCh, block), bb (nCh, block);
+            MidiBuffer midi;
+            int mostRetired = 0;
+            float diff = 0.0f;
+            auto run = [&] (int k)
+            {
+                const int pos = (k * block) % jmax (1, len - block);
+                for (int c = 0; c < nCh; ++c)
+                {
+                    ba.copyFrom (c, 0, in, c, pos, block);
+                    bb.copyFrom (c, 0, in, c, pos, block);
+                }
+                a.processBlock (ba, midi);
+                b.processBlock (bb, midi);
+                mostRetired = jmax (mostRetired, a.engine.getRetiredKernelSets());
+                for (int c = 0; c < nCh; ++c)
+                    for (int i = 0; i < block; ++i)
+                        diff = jmax (diff, std::abs (ba.getSample (c, i) - bb.getSample (c, i)));
+            };
+            const double t0 = Time::getMillisecondCounterHiRes();
+            for (int k = 0; k < blocks; ++k)
+            {
+                const float q = 20.0f + 60.0f * (float) k / (float) (blocks - 1);   // a new value every block
+                setN (a, "q", q);
+                setN (b, "q", q);
+                run (k);
+            }
+            const int builds = a.engine.getKernelBuilds();
+            const int most = blocks * block / N + 1;
+            say ("    " + String (blocks) + " blocks, " + String (builds) + " kernel sets built, "
+                 + String (Time::getMillisecondCounterHiRes() - t0, 0) + " ms for both instances");
+            expect ("offline Q: " + String (builds) + " kernel sets built for " + String (blocks) + " blocks of moving Q (at most "
+                        + String (most) + ": one per latency)", builds >= 2 && builds <= most);
+            check ("offline Q: replaced kernel sets kept (most at once)", (float) mostRetired, 0.0f, 0.0f);
+            check ("offline Q: the same render twice (max difference)", diff, 0.0f, 0.0f);
+            for (int k = blocks; k <= blocks + N / block; ++k)
+                run (k);
+            check ("offline Q: one latency after Q stopped, the last value is in use", a.engine.getKernelQ(), getN (a, "q"), 0.0f);
+        }
+
+        // In real time the background builder makes the sets. While audio runs, a replaced set is freed once a frame
+        // has finished after the swap (keeping each one for a second held some 30 sets while Q automation played).
+        say ("real-time Q automation:");
+        {
+            TamerAudioProcessor r;
+            r.setPlayConfigDetails (nCh, nCh, sr, block);
+            setN (r, "depth", 10.0f);
+            r.prepareToPlay (sr, block);
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            int mostRetired = 0;
+            for (int k = 0; k < 40; ++k)
+            {
+                setN (r, "q", 20.0f + 1.5f * (float) k);
+                for (int c = 0; c < nCh; ++c)
+                    buf.copyFrom (c, 0, in, c, (k * block) % jmax (1, len - block), block);
+                r.processBlock (buf, midi);
+                Thread::sleep (35);   // about the builder's pace (one set per 30 ms plus the build)
+                mostRetired = jmax (mostRetired, r.engine.getRetiredKernelSets());
+            }
+            const int built = r.engine.getKernelBuilds();
+            expect ("real-time Q: the background builder followed Q (" + String (built) + " sets in 40 blocks)", built >= 10);
+            expect ("real-time Q: replaced sets waiting to be freed, most at once: " + String (mostRetired) + " (at most 5)",
+                    mostRetired <= 5);
+        }
+#endif
 
         //----------------------------------------------------------------------
         // a NaN / Inf at the input must not stay in the plug-in
@@ -1421,6 +1592,45 @@ int main (int argc, char* argv[])
             fresh.processBlock (empty, midi);
             expect ("empty block: a 0-sample block returns", true);
         }
+
+#ifndef TAMER_OLD_SOURCES
+        // Sample rates no interface runs at. Below 8 kHz the 4 kHz band of the harmonic guard is above Nyquist: the
+        // guard must still read no further than the spectrum (1.4.0 read past it, at 3 kHz the process crashed).
+        // A host that prepares with 0 Hz gets 44.1 kHz.
+        say ("odd sample rates:");
+        {
+            for (double rate : { 3000.0, 6000.0, 7999.0, 8000.0, 44100.0, 192000.0 })
+            {
+                TamerAudioProcessor pr;
+                pr.setPlayConfigDetails (1, 1, rate, block);
+                pr.prepareToPlay (rate, block);
+                const int above = pr.engine.getLatencySamples() / 2, bins = pr.engine.getHarmonicGuardBins();
+                expect ("rates: at " + String (rate, 0) + " Hz the harmonic guard reads " + String (bins) + " bins, the spectrum has "
+                            + String (above) + " above DC", bins >= 1 && bins <= above);
+            }
+            TamerAudioProcessor z;
+            z.setPlayConfigDetails (nCh, nCh, 0.0, block);
+            z.prepareToPlay (0.0, block);
+            check ("rates: prepared with 0 Hz, it runs at 44.1 kHz (Hz)", (float) z.engine.getSampleRate(), 44100.0f, 0.0f);
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            int bad = 0;
+            float peak = 0.0f;
+            for (int k = 0; k < 16; ++k)
+            {
+                for (int c = 0; c < nCh; ++c)
+                    buf.copyFrom (c, 0, in, c, ((k + 80) * block) % jmax (1, len - block), block);
+                z.processBlock (buf, midi);
+                for (int c = 0; c < nCh; ++c)
+                    for (int i = 0; i < block; ++i)
+                        bad += isBad (buf.getSample (c, i)) ? 1 : 0;
+                if (k >= 8)
+                    peak = jmax (peak, buf.getMagnitude (0, block));
+            }
+            expect ("rates: ... and passes sound (peak " + String (peak, 3) + ", " + String (bad) + " bad samples)",
+                    bad == 0 && peak > 0.01f);
+        }
+#endif
 
         //----------------------------------------------------------------------
         // Link lowered again after a while at 100 %: the per-channel detection does not come back with the
@@ -1723,6 +1933,20 @@ int main (int argc, char* argv[])
                 say ("    tightest texts (share of their room):" + tight);
                 check ("text: every label, button and box fits at " + String (w) + " x " + String (h) + tag + " (cramped texts)",
                        (float) cramped.size(), 0.0f, 0.0f);
+#ifndef TAMER_OLD_SOURCES
+                // the GR scale ("-6 / -12 / -18 dB", drawn under the curves) is not covered by a node handle of the
+                // default curve, hover ring included (the High Cut handle sits at the right edge on the 100 % line)
+                paintNow();
+                float closest = 1.0e9f;
+                for (int k = 0; k < 3; ++k)
+                    for (int i = 0; i < tamer::kNumNodes; ++i)
+                        if (get (tamer::pid::node (i, "on")) > 0.5f)
+                            closest = jmin (closest, v->testGrScaleArea (k).getConstrainedPoint (v->testNodePos (i)).getDistanceFrom (v->testNodePos (i))
+                                                         - (SpectrumView::testNodeRadius() + 3.0f));
+                expect ("text: no node handle covers a GR scale label at " + String (w) + " x " + String (h) + tag
+                            + " (plot " + String (v->testPlot().getHeight(), 0) + " px high, closest " + String (closest, 1) + " px)",
+                        closest > 0.0f);
+#endif
             };
             crampedAt (900, 560, "");
             expect ("title: TAMER is drawn at 900 x 560", titleDrawn());
@@ -1830,6 +2054,52 @@ int main (int argc, char* argv[])
                 check ("gr: a click on the label resets it", v->testGrPeakDb(), 0.0f, 0.0f);
                 check ("gr: ... and the hold line", v->testRedMaxAt (pkHz), 0.0f, 0.0f);
                 check ("gr: ... without touching the threshold", get ("thresh"), -90.0f, 0.01f);
+            }
+            {
+                // A double-click on the label only resets it. JUCE delivers one as press, release, press, release and
+                // then the double-click; the first press has already cleared the label by then. No node may appear,
+                // on either curve tab, also when audio brings the label back between the two presses.
+                auto nodesOn = [&]
+                {
+                    float s = 0.0f;
+                    for (int i = 0; i < tamer::kNumNodes; ++i)
+                        s += get (tamer::pid::node (i, "on"));
+                    for (int i = 0; i < tamer::kNumSensNodes; ++i)
+                        s += get (tamer::pid::sensNode (i, "on"));
+                    return s;
+                };
+                const float before = nodesOn();
+                for (auto tab : { SpectrumView::Curve::Amount, SpectrumView::Curve::Sens })
+                {
+                    for (bool playing : { false, true })
+                    {
+                        const String what = String (tab == SpectrumView::Curve::Amount ? "Amount" : "Sensitivity")
+                                            + (playing ? " tab, playing" : " tab, stopped");
+                        v->setCurve (tab);
+                        runAudio (0, len);
+                        ted->testTick();
+                        paintNow();
+                        const auto c = v->testGrLabelArea().getCentre();
+                        expect ("gr: double-click (" + what + "): the label is there", ! v->testGrLabelArea().isEmpty());
+                        const auto d1 = evOn (v, c, c, 1, false), d2 = evOn (v, c, c, 2, false);
+                        v->mouseDown (d1);
+                        v->mouseUp (d1);
+                        if (playing)
+                        {
+                            runAudio (0, len);
+                            ted->testTick();
+                            paintNow();
+                        }
+                        v->mouseDown (d2);
+                        v->mouseUp (d2);
+                        v->mouseDoubleClick (d2);
+                        check ("gr: a double-click on the label adds no node (" + what + ")", nodesOn(), before, 0.0f);
+                        check ("gr: ... and the hold is reset", v->testGrPeakDb(), 0.0f, 0.0f);
+                    }
+                }
+                v->setCurve (SpectrumView::Curve::Amount);
+                proc->presets.load (0);
+                setP ("depth", 9.0f);
             }
             setP ("bypass", 1.0f);
             runAudio (0, len);
@@ -2072,6 +2342,23 @@ int main (int argc, char* argv[])
                 expect ("listen: the readout names the band (" + v->testReadoutText() + ")",
                         v->testReadoutText().startsWith ("Listen 6") && v->testReadoutText().contains ("oct"));
                 expect ("listen: still listening after audio and timer ticks", proc->engine.isAuditioning());
+                {
+                    // Held still, nothing but the editor's timer keeps Band Listen going (the engine lets go 300 ms after
+                    // the last request). After 0.45 s of timer ticks alone, the tone outside the band is still gone.
+                    const double until = Time::getMillisecondCounterHiRes() + 450.0;
+                    while (Time::getMillisecondCounterHiRes() < until)
+                    {
+                        Thread::sleep (15);
+                        ted->testTick();
+                    }
+                    AudioBuffer<float> held (nCh, n);
+                    held.clear();
+                    render (*proc, tone, held, 0, n, [&] (int pos) { if ((pos / block) % 8 == 0) ted->testTick(); });
+                    const double a1 = ampAt (held, measureFrom, count, 1000.0);
+                    expect ("listen: held still for 0.45 s, the 1 kHz tone outside the band is still gone ("
+                                + String (Decibels::gainToDecibels (a1 / 0.2), 1) + " dB)",
+                            Decibels::gainToDecibels (a1 / 0.2) < -40.0);
+                }
                 v->mouseUp (evOn (v, p1, p0, 1, true, alt));
                 expect ("listen: release stops listening", ! v->testAuditioning() && ! proc->engine.isAuditioning());
                 check ("listen: no node was added, moved or removed", get ("n2_on") + get ("n3_on") + get ("n4_on") + get ("n5_on"),

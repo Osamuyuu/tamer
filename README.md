@@ -45,7 +45,7 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | Band Listen | hold Alt (Option on a Mac) and press in the graph: only the band under the mouse is heard while the button is down (drag = frequency, wheel = width); with Delta on, only what is removed in that band. A monitor state, not a parameter |
 | GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` next to the GR scale shows the largest one; click the number to reset |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
-| Process | which channel of a stereo track is cut: Both (default), or only Left / Right (L/R mode) or only Mid / Side (Mid/Side mode); the other channel passes uncut |
+| Process | which channel of a stereo track is cut: Both (default), or only Left / Right (L/R mode) or only Mid / Side (Mid/Side mode); the other channel passes uncut (Output and Auto Gain still apply to both) |
 | A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`); A/B and presets leave Bypass, Delta, Auto Gain and the sidechain switches as they are |
 | Themes | Sakura (white & pink, the default) or Dark from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
 
@@ -84,7 +84,11 @@ Fixed (each plug-in fix has a test in `tests/ci_parity.py` or `tools/TamerUiShot
 - One NaN / Inf / absurdly large (1e25) input sample (main or sidechain) left the output NaN for good, also with
   Bypass on or Mix at 0 %. Such samples are now silence.
 - Switching Stereo Mode while audio ran decoded one latency of audio the wrong way (a loud burst).
-- An offline render with Q changing in it was not the same twice, and a Q change came late.
+- An offline render with Q changing in it was not the same twice, and a Q change came late. Now a change lands on
+  its block; while Q keeps moving (automation) the render follows it at most once per latency of audio, about as
+  often as playback does.
+- While Q was automated during playback, every replaced set of analysis kernels was kept for a second: over
+  100 MB per instance (measured at 44.1 kHz). A set is now freed as soon as the audio is done with it.
 - Undo right after a change could undo the edit before it instead; a mouse-wheel width change was undone together
   with the edit before it; values moved by the host (automation) became undo steps; A/B cleared the undo history
   and switched Bypass, Delta, Auto Gain and the sidechain switches with the slot.

@@ -1,12 +1,14 @@
 // Test host: loads the built VST3 through JUCE's VST3 hosting, sets parameters by name,
 // processes a WAV with fixed or random block sizes, writes a float WAV, optional state round trip.
 // usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sidechain.wav]
-//                  [--late Name=Value ...] [--at SAMPLE Name=Value ...] [--reset] [--realtime]
+//                  [--late Name=Value ...] [--at SAMPLE Name=Value ...] [--wait MS] [--reset] [--realtime]
 //                  [--savestate FILE] [--loadstate FILE]
 // --sc feeds sidechain.wav (mono or stereo, zero-padded / cut to the input length) to the plug-in's sidechain bus;
 // without it the sidechain bus (if the plug-in has one) is left switched off.
 // --late: set after the plug-in was prepared, right before the render (turn a knob, bounce straight away).
 // --at:   set in the middle of the render, before the first block that starts at or after SAMPLE.
+// --wait: after the block in which an --at value was set, wait MS milliseconds before the next block (in real time the
+//         clock keeps running while the plug-in works in the background; this render otherwise runs much faster).
 // --reset: after the render reset the plug-in as a host does between two passes (see hostReset) and feed
 //          silence; anything but silence coming out is an error (exit 9).
 // --state: save / restore round trip into a second instance; a parameter that differs is an error (exit 8).
@@ -69,7 +71,7 @@ int main (int argc, char* argv[])
     StringArray args;
     for (int i = 4; i < argc; ++i)
         args.add (argv[i]);
-    int block = 512;
+    int block = 512, waitMs = 0;
     bool randomBlocks = false, stateTest = false, stressQ = false, resetTest = false, realtime = false;
     String scPath, saveStatePath, loadStatePath;
     StringPairArray params, lateParams;
@@ -84,6 +86,7 @@ int main (int argc, char* argv[])
         else if (a == "--stressq")           stressQ = true;
         else if (a == "--reset")             resetTest = true;
         else if (a == "--realtime")          realtime = true;
+        else if (a == "--wait" && i + 1 < argc) waitMs = String (argv[++i]).getIntValue();
         else if (a == "--savestate" && i + 1 < argc) saveStatePath = String (argv[++i]);
         else if (a == "--loadstate" && i + 1 < argc) loadStatePath = String (argv[++i]);
         else if (a == "--late" && i + 1 < argc)
@@ -247,11 +250,12 @@ int main (int argc, char* argv[])
     const double t0 = Time::getMillisecondCounterHiRes();
     for (int pos = 0; pos < len;)
     {
+        bool setNow = false;
         for (auto& t : timed)
         {
             if (! t.done && pos >= t.at)
             {
-                t.done = true;
+                t.done = setNow = true;
                 if (! setParam (t.name, t.value, "at " + String (pos) + " set"))
                     return 10;
             }
@@ -282,6 +286,8 @@ int main (int argc, char* argv[])
         for (int c = 0; c < nCh; ++c)
             out.copyFrom (c, pos, buf, c, 0, n);
         pos += n;
+        if (setNow && waitMs > 0)
+            Thread::sleep (waitMs);
     }
     const double ms = Time::getMillisecondCounterHiRes() - t0;
     say ("slowest block: " + String (worstBlockMs, 3) + " ms (that block is " + String (worstBlockS * 1000.0, 3) + " ms of audio)");

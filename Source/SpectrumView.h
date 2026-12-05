@@ -78,6 +78,8 @@ public:
     float testGrPeakDb() const { return grPeakDb; }
     float testGrPeakHz() const { return grPeakHz; }
     juce::Rectangle<float> testGrLabelArea() const { return grLabelArea; }
+    juce::Rectangle<float> testGrScaleArea (int i) const { return grScaleArea[i]; }   // 0..2: -6, -12, -18 dB
+    static float testNodeRadius();
     juce::String testGrLabelText() const { return grLabelText; }
     void testResetGrPeak() { resetGrPeak(); }
     bool testAuditioning() const { return drag == Drag::Audition; }
@@ -142,6 +144,8 @@ private:
     double lastUpdateMs = 0.0, lastFrameMs = 0.0;
     float grPeakDb = 0.0f, grPeakHz = 0.0f;   // largest cut since the last reset, and where
     juce::Rectangle<float> grLabelArea;         // "Max ..." text: click = reset
+    bool pressOnLabel = false;                  // the click sequence under way began on that text
+    juce::Rectangle<float> grScaleArea[3];      // "-6 dB", "-12 dB", "-18 dB"
     juce::String grLabelText, readoutText;
 
     enum class Drag { None, Node, Thresh, Audition };

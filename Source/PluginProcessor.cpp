@@ -85,6 +85,7 @@ TamerAudioProcessor::TamerAudioProcessor()
 {
     gestureDepth.assign ((size_t) getParameters().size(), 0);
     gestureStart.assign ((size_t) getParameters().size(), 0.0f);
+    bypassIndex = apvts.getParameter (pid::bypass)->getParameterIndex();
     addListener (this);
     // loading a preset sets many parameters: one undo step
     presets.onBeginLoad = [this] { beginUndoStep(); ++undoBatch; };
@@ -224,11 +225,33 @@ void TamerAudioProcessor::prepareToPlay (double sampleRate, int)
 }
 
 // The host's "start again from nothing" (Audio Unit Reset, VST3 setProcessing (false)): the engine clears
-// its delay lines and analysis at the start of the next block, on the audio thread (unless that block is in
-// the middle of the fade to Bypass: JUCE's Audio Unit wrapper resets when the host switches Bypass on).
+// its delay lines and analysis at the start of the next block, on the audio thread.
+// Not the first reset within kBypassResetWindowMs after Bypass was switched on: when the host switches an Audio
+// Unit's bypass property on, JUCE's wrapper sets the Bypass parameter and then calls Reset
+// (juce_audio_plugin_client_AU_1.mm, kAudioUnitProperty_BypassEffect). Clearing there would also clear the delayed
+// dry signal that Bypass plays: a gap as long as the latency. The decision is made here, when the reset is asked
+// for, so it does not matter how much audio runs between the two calls or what the block running meanwhile read.
 void TamerAudioProcessor::reset()
 {
+    if (bypassResetArmed.exchange (false) && rawBypass->load() > 0.5f
+        && juce::Time::getMillisecondCounterHiRes() - bypassOnMs.load() < kBypassResetWindowMs)
+        return;
     engine.requestReset();
+}
+
+void TamerAudioProcessor::audioProcessorParameterChanged (juce::AudioProcessor*, int index, float newValue)
+{
+    if (index != bypassIndex)
+        return;
+    if (newValue >= 0.5f)
+    {
+        bypassOnMs.store (juce::Time::getMillisecondCounterHiRes());
+        bypassResetArmed.store (true);
+    }
+    else
+    {
+        bypassResetArmed.store (false);
+    }
 }
 
 bool TamerAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const

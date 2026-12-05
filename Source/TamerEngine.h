@@ -117,14 +117,15 @@ public:
     /** Clears delay lines, analysis and auto-gain state. Audio thread (or while no audio is running). */
     void reset() noexcept;
 
-    /** Any thread: the next process() call starts with a reset() (not while Bypass is fading in, see process()). */
+    /** Any thread: the next process() call starts with a reset(). */
     void requestReset() noexcept { resetPending.store (true); }
     int getLatencySamples() const noexcept { return grid.N; }
     double getSampleRate() const noexcept { return grid.fs; }
 
-    /** Call at the start of every block. Real-time safe unless offline is true: an offline (non-realtime)
-        render builds the kernels for a changed Q right here, so the change lands on this block in every
-        render instead of whenever the background builder gets to it. */
+    /** Call at the start of every block. Real-time safe unless offline is true. In real time a changed Q is built by a
+        background thread. An offline (non-realtime) render builds it right here, so where it lands depends on the audio
+        alone (the same render twice is the same file): on this block, and while Q keeps moving at most once per
+        latency of audio (see setParams). */
     void setParams (const EngineParams& p, bool offline = false);
 
     /** Band Listen (GUI thread): while active the output is only the band around freqHz (widthOct wide at the
@@ -145,6 +146,12 @@ public:
     /** Current auto-gain amount in dB (estimated even while Auto Gain is off). */
     float getAutoGainDb() const noexcept { return agDisplayDb.load(); }
 
+    // For tests (tools/TamerUiShot.cpp). The kernel ones take the kernel lock: not for the audio thread in real time.
+    float getKernelQ() const;               // the Q the kernels in use were built for
+    int getKernelBuilds() const noexcept { return kernelBuilds.load(); }   // kernel sets built since prepare()
+    int getRetiredKernelSets() const;       // replaced sets that are not freed yet
+    int getHarmonicGuardBins() const noexcept { return cepK; }   // spectrum bins the harmonic guard reads
+
 private:
     struct Detector
     {
@@ -157,7 +164,7 @@ private:
     void detect (Detector& d, const float* P, float* Rout, const KernelSet& ks) noexcept;
     int bankIndex (const float* P, const KernelSet& ks) noexcept;
     void serviceKernels();
-    void buildKernelsIfNeeded (float q);
+    KernelSet* swapInKernels (float q);
     void freeKernelSets();
     void updateAuditionMask (float freqHz, float widthOct) noexcept;
     void updateCoefficients() noexcept;
@@ -169,10 +176,15 @@ private:
     std::unique_ptr<juce::dsp::FFT> fft, cepFft;
 
     std::atomic<KernelSet*> current { nullptr };
-    std::atomic<float> requestedQ { 50.0f };
-    juce::CriticalSection kernelLock;                     // builtQ + retired (builder thread, offline audio thread)
+    std::atomic<float> requestedQ { 50.0f };              // what the background builder builds next
+    juce::CriticalSection kernelLock;                     // builds and swaps, builtQ, retired (builder, offline audio thread)
     float builtQ = -1.0f;
-    std::vector<std::pair<KernelSet*, double>> retired;
+    std::atomic<int> kernelBuilds { 0 };
+    struct Retired { KernelSet* set; juce::uint32 frames; double ms; };   // replaced set, frame count and time then
+    std::vector<Retired> retired;
+    std::atomic<juce::uint32> framesDone { 0 };           // audio thread: frames finished (see serviceKernels)
+    static constexpr int kLongSinceBuild = 1 << 30;
+    int samplesSinceBuild = kLongSinceBuild;              // audio thread: samples since the last offline build
     std::atomic<bool> resetPending { false };
     std::unique_ptr<Builder> builder;
 

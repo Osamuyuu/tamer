@@ -98,7 +98,8 @@ def harmonic_spacing(P: np.ndarray, fs: float, n_fft: int):
     """Cepstral harmonic-spacing estimate per frame.
     P: (nb, M) power. Returns (f0 Hz (M,), peak strength (M,))."""
     df = fs / n_fft
-    K = int(HG_FMAX / df)
+    # never past the spectrum or the cepstrum length (below 8 kHz sample rate HG_FMAX is above Nyquist)
+    K = max(1, min(int(HG_FMAX / df), P.shape[0] - 1, HG_NCEP))
     LP = np.log(P[1:K + 1] + 1e-12)                       # skip DC
     LP = LP - LP.mean(axis=0, keepdims=True)
     taper = np.cos(0.5 * np.pi * np.arange(K) / K)[:, None] ** 2   # fade toward 4 kHz

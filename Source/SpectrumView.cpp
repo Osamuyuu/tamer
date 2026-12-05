@@ -29,6 +29,8 @@ namespace
     }
 }
 
+float SpectrumView::testNodeRadius() { return kNodeRadius; }
+
 double tamer::uiNowMs()
 {
     const auto& clock = uiClock();
@@ -495,20 +497,24 @@ void SpectrumView::paint (juce::Graphics& g)
                     juce::Justification::centredLeft);
     }
 
-    // applied reduction (hangs from a baseline near the top)
+    // applied reduction (hangs from a baseline near the top). The scale is short enough that "-18 dB" stays clear of
+    // the 100 % line, where every cut-node handle sits (the High Cut one under the label at the right edge): at the
+    // smallest window 20 px between them, at 0.40 of the height for 20 dB it was 6 px and the handle hid the label.
     {
         const float base = plot.getY() + plot.getHeight() * 0.07f;
-        const float pxPerDb = plot.getHeight() * 0.40f / kRedRangeDb;
+        const float pxPerDb = plot.getHeight() * 0.35f / kRedRangeDb;
         g.setColour (p.reduction.withAlpha (0.25f));
         g.drawHorizontalLine (juce::roundToInt (base), plot.getX(), plot.getRight());
         g.setFont (uiFont (12.0f));
         g.setColour (p.reductionText);
         g.drawText ("GR", juce::Rectangle<float> (plot.getRight() - 40.0f, base - 17.0f, 36.0f, 15.0f),
                     juce::Justification::centredRight);
-        for (int d : { 6, 12, 18 })
-            g.drawText ("-" + juce::String (d) + " dB",
-                        juce::Rectangle<float> (plot.getRight() - 54.0f, base + (float) d * pxPerDb - 8.0f, 50.0f, 16.0f),
-                        juce::Justification::centredRight);
+        for (int k = 0; k < 3; ++k)
+        {
+            const int d = 6 * (k + 1);
+            grScaleArea[k] = juce::Rectangle<float> (plot.getRight() - 54.0f, base + (float) d * pxPerDb - 8.0f, 50.0f, 16.0f);
+            g.drawText ("-" + juce::String (d) + " dB", grScaleArea[k], juce::Justification::centredRight);
+        }
 
         // largest cut since the last reset: number next to "GR" (click it to reset), thin hold line below
         grLabelText.clear();
@@ -704,6 +710,10 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
     if (drag != Drag::None)
         stopDrag();   // a press while something is still held (its mouse-up never arrived)
     const int ni = hitNode (e.position);
+    const bool onLabel = ni < 0 && ! grLabelArea.isEmpty() && grLabelArea.contains (e.position);
+    // A double-click arrives after its second press, and the first one has cleared the label by then: remember that
+    // the click sequence began on the label, so the double-click does not add a node there.
+    pressOnLabel = onLabel || (pressOnLabel && e.getNumberOfClicks() > 1);
 
     if (e.mods.isPopupMenu())
     {
@@ -731,7 +741,7 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
         refs (curve, ni).freq->beginChangeGesture();
         refs (curve, ni).amt->beginChangeGesture();
     }
-    else if (! grLabelArea.isEmpty() && grLabelArea.contains (e.position))
+    else if (onLabel)
     {
         resetGrPeak();
     }
@@ -799,7 +809,7 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
         hoverNode = -1;
         return;
     }
-    if (! plot.contains (e.position) || nearThreshold (e.position)
+    if (! plot.contains (e.position) || nearThreshold (e.position) || pressOnLabel
         || (! grLabelArea.isEmpty() && grLabelArea.contains (e.position)))
         return;
 

@@ -43,6 +43,10 @@ public:
 
     tamer::EngineParams readParams() const noexcept;
 
+    /** The first reset() within this time (ms) after Bypass was switched on belongs to that switch and is not passed
+        on to the engine (see reset()). */
+    static constexpr double kBypassResetWindowMs = 250.0;
+
     // A/B comparison (message thread). The slots hold the settings; the monitoring / routing switches
     // (pid::isGlobal: Bypass, Delta, Auto Gain, SC, Listen) stay as they are, like with presets.
     int getActiveSlot() const noexcept { return abActive; }
@@ -92,7 +96,7 @@ private:
     class SlotAction;
     class CopyAction;
 
-    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int parameterIndex, float newValue) override;
     void audioProcessorChanged (juce::AudioProcessor*, const juce::AudioProcessorListener::ChangeDetails&) override {}
     void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int parameterIndex) override;
     void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int parameterIndex) override;
@@ -128,6 +132,12 @@ private:
     std::vector<int> gestureDepth;
     std::vector<float> gestureStart;
     int openGestures = 0, undoBatch = 0, undoSerial = 0;
+
+    // Bypass switched on: when, and whether a reset() since then is still to be let pass (see reset()). Written by
+    // whichever thread changes the parameter (host, editor, the audio thread for VST3 automation).
+    int bypassIndex = -1;
+    std::atomic<bool> bypassResetArmed { false };
+    std::atomic<double> bypassOnMs { 0.0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TamerAudioProcessor)
 };

@@ -159,35 +159,52 @@ void Engine::freeKernelSets()
 {
     delete current.exchange (nullptr);
     for (auto& r : retired)
-        delete r.first;
+        delete r.set;
     retired.clear();
 }
 
-void Engine::buildKernelsIfNeeded (float q)
+// Builds the set for q and puts it in use; returns the set it replaced. kernelLock must be held.
+KernelSet* Engine::swapInKernels (float q)
 {
-    const juce::ScopedLock sl (kernelLock);
-    if (q != builtQ)
-    {
-        auto ks = makeKernels (grid, q);
-        KernelSet* old = current.exchange (ks.release(), std::memory_order_acq_rel);
-        builtQ = q;
-        if (old != nullptr)
-            retired.push_back ({ old, juce::Time::getMillisecondCounterHiRes() });
-    }
+    auto ks = makeKernels (grid, q);
+    kernelBuilds.fetch_add (1);
+    builtQ = q;
+    return current.exchange (ks.release(), std::memory_order_acq_rel);
 }
 
+float Engine::getKernelQ() const
+{
+    const juce::ScopedLock sl (kernelLock);
+    return builtQ;
+}
+
+int Engine::getRetiredKernelSets() const
+{
+    const juce::ScopedLock sl (kernelLock);
+    return (int) retired.size();
+}
+
+// Background builder (every 30 ms): builds the Q setParams asked for in real time. The wanted Q is read under the lock,
+// so a Q that an offline setParams has replaced in the meantime is never built.
 void Engine::serviceKernels()
 {
-    buildKernelsIfNeeded (requestedQ.load());
-
-    // the audio thread only touches a set during one frame (< 1 ms); keep retired ones for 1 s
     const juce::ScopedLock sl (kernelLock);
+    const float q = requestedQ.load();
+    if (q != builtQ)
+        if (auto* old = swapInKernels (q))   // a frame may be using it right now
+            retired.push_back ({ old, framesDone.load (std::memory_order_acquire), juce::Time::getMillisecondCounterHiRes() });
+
+    // The audio thread only uses a set inside one frame and counts the frame when it is done with it. So once the count
+    // has moved on since a set was replaced, the frame that may have been using it is over. With no audio running the
+    // count stands still: then after a second, as before. (Keeping each set for a second held about 30 of them, over
+    // 100 MB, while Q was automated in real time.)
     const double now = juce::Time::getMillisecondCounterHiRes();
+    const juce::uint32 frames = framesDone.load (std::memory_order_acquire);
     for (auto it = retired.begin(); it != retired.end();)
     {
-        if (now - it->second > 1000.0)
+        if (it->frames != frames || now - it->ms > 1000.0)
         {
-            delete it->first;
+            delete it->set;
             it = retired.erase (it);
         }
         else
@@ -267,6 +284,7 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
     params = initial;
     requestedQ.store (initial.q);
     current.store (makeKernels (grid, initial.q).release());
+    kernelBuilds.store (0);   // counts the sets built after this first one
     {
         const juce::ScopedLock sl (kernelLock);
         builtQ = initial.q;
@@ -333,6 +351,7 @@ void Engine::reset() noexcept
     std::fill (redPeakAcc, redPeakAcc + kMaxGrid, 0.0f);
     fifoPos = 0;
     dryPos = 0;
+    samplesSinceBuild = kLongSinceBuild;   // an offline Q change right after this lands on its block
     resetAutoGain();
 
     // nothing is left to fade from: the switches start where they are set
@@ -440,10 +459,26 @@ void Engine::setParams (const EngineParams& p, bool offline)
     for (int i = 0; i < kNumSensNodes; ++i)
         curves = curves || ! (p.sensNodes[i] == params.sensNodes[i]);
 
-    if (p.q != params.q)
-        requestedQ.store (p.q);
     if (offline && prepared)
-        buildKernelsIfNeeded (p.q);   // may allocate and wait for the builder: fine in a non-realtime render
+    {
+        // Non-realtime render: a new Q is built here, between two blocks (may allocate and wait for the builder: fine
+        // offline), so where it lands depends on the audio alone and the same render twice is the same file. While Q
+        // keeps moving (automation), a set is built at most once per latency of audio, with the newest value: about as
+        // often as the background builder in real time (one set per 30 ms plus the build), and a fast bounce does not
+        // spend most of its time building sets. The replaced set is freed at once: frames run inside process(), on
+        // this thread, so none is using it.
+        const juce::ScopedLock sl (kernelLock);
+        if (p.q != builtQ && samplesSinceBuild >= grid.N)
+        {
+            delete swapInKernels (p.q);
+            samplesSinceBuild = 0;
+        }
+        requestedQ.store (builtQ);   // nothing for the background builder to do
+    }
+    else
+    {
+        requestedQ.store (p.q);      // the background builder picks it up
+    }
 
     params = p;
 
@@ -473,15 +508,8 @@ void Engine::process (float* const* ch, int numChannels, int numSamples,
     const int nSc = sc != nullptr ? std::min (numScChannels, kMaxChannels) : 0;
 
     if (resetPending.exchange (false))
-    {
-        // JUCE's Audio Unit wrapper also asks for a reset while audio runs: right after the host has switched
-        // Bypass on through the Audio Unit's bypass property. Clearing there would cut the 20 ms fade to the
-        // dry signal short and leave a gap as long as the latency (the delayed dry signal is cleared too).
-        // So while the fade towards Bypass is still under way nothing is cleared: the audio carries on as it
-        // does when Bypass is switched by its parameter.
-        if (! (params.bypass && sBypass.getCurrentValue() < 1.0f))
-            reset();
-    }
+        reset();
+    samplesSinceBuild = (int) std::min<juce::int64> ((juce::int64) samplesSinceBuild + numSamples, kLongSinceBuild);
 
     // Band Listen: on while the editor keeps asking for it
     {
@@ -826,6 +854,8 @@ void Engine::processFrame() noexcept
     }
     f.seq = ++publishedSeq;
     disp.publish();
+
+    framesDone.fetch_add (1, std::memory_order_release);   // done with ks (see serviceKernels)
 }
 
 int Engine::bankIndex (const float* Pin, const KernelSet& ks) noexcept
