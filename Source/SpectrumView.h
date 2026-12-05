@@ -1,15 +1,27 @@
 #pragma once
 
 #include <array>
+#include <functional>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "PluginProcessor.h"
 
-/** Main display: input spectrum, applied reduction, threshold line (drag), and two editable curves:
-    Amount (priority, 0..200 %) and Sensitivity (offset to the Sensitivity knob, -100..+100 %).
+namespace tamer
+{
+    /** The clock (ms) the editor's displays go by: meters and spectrum holding still between bursts of audio,
+        the sidechain "no signal" message. Time::getMillisecondCounterHiRes() unless a test has set its own clock
+        (so a test does not depend on how fast the machine runs). */
+    double uiNowMs();
+    void setUiClockForTesting (std::function<double()> clock);   // nullptr: the real clock again
+}
+
+/** Main display: input spectrum, applied reduction (with a peak-hold line and the largest cut as a number),
+    threshold line (drag), and two editable curves:
+    Amount (0..200 %) and Sensitivity (offset to the Sensitivity knob, -100..+100 %).
     The curve being edited is picked with the two buttons above the plot; its nodes can be dragged,
-    double-click adds / removes, wheel = width, right-click = type / delete. */
+    double-click adds / removes, wheel = width, right-click = type / delete.
+    Alt (Option on a Mac) + press and hold anywhere in the plot = Band Listen (drag = frequency, wheel = width). */
 class SpectrumView : public juce::Component
 {
 public:
@@ -17,9 +29,11 @@ public:
     enum class ScStatus { Off, Active, Listening, NotConnected, Silent };
 
     explicit SpectrumView (TamerAudioProcessor&);
+    ~SpectrumView() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void visibilityChanged() override;
 
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -33,6 +47,7 @@ public:
     void tick();
 
     void setCurve (Curve);
+    void cancelInteraction() { stopDrag(); }   // the editor is closing: end a drag / Band Listen in progress
     Curve getCurve() const noexcept { return curve; }
     void setSidechainStatus (ScStatus);
     ScStatus getSidechainStatus() const noexcept { return scStatus; }
@@ -54,6 +69,17 @@ public:
                 best = i;
         return spec[(size_t) best];
     }
+    float testRedMaxAt (float hz) const { return G > 0 ? redMax[(size_t) nearestGrid (hz)] : 0.0f; }
+    float testRedAt (float hz) const { return G > 0 ? red[(size_t) nearestGrid (hz)] : 0.0f; }
+    float testGrPeakDb() const { return grPeakDb; }
+    float testGrPeakHz() const { return grPeakHz; }
+    juce::Rectangle<float> testGrLabelArea() const { return grLabelArea; }
+    juce::String testGrLabelText() const { return grLabelText; }
+    void testResetGrPeak() { resetGrPeak(); }
+    bool testAuditioning() const { return drag == Drag::Audition; }
+    float testAuditionHz() const { return audHz; }
+    float testAuditionWidth() const { return audWidth; }
+    juce::String testReadoutText() const { return readoutText; }
 
 private:
     struct NodeRefs
@@ -88,6 +114,10 @@ private:
     juce::Point<float> nodePos (Curve, int i) const;
     int hitNode (juce::Point<float> p) const;   // on the curve being edited
     bool nearThreshold (juce::Point<float> p) const;
+    int nearestGrid (float hz) const;
+    static float wheelSteps (const juce::MouseWheelDetails&) noexcept;
+    void stopDrag();              // ends whatever the mouse is doing (gestures, Band Listen)
+    void resetGrPeak();
     void showNodeMenu (int i);
     void drawCurve (juce::Graphics&, Curve, bool active) const;
 
@@ -104,12 +134,22 @@ private:
     juce::Rectangle<float> plot;
     juce::Rectangle<int> header;
     int G = 0;
-    std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {};
+    std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {}, redMax {};
     double lastUpdateMs = 0.0, lastFrameMs = 0.0;
+    float grPeakDb = 0.0f, grPeakHz = 0.0f;   // largest cut since the last reset, and where
+    juce::Rectangle<float> grLabelArea;         // "Max ..." text: click = reset
+    juce::String grLabelText, readoutText;
 
-    enum class Drag { None, Node, Thresh };
+    enum class Drag { None, Node, Thresh, Audition };
     Drag drag = Drag::None;
     int dragNode = -1, hoverNode = -1;
     bool hoverThresh = false, mouseInside = false;
     juce::Point<float> mousePos;
+
+    float audHz = 1000.0f, audWidth = 0.5f;    // Band Listen
+    juce::String notice;                         // short message at the mouse (no free node)
+    juce::Point<float> noticePos;
+    int wheelNode = -1, wheelSerial = -1;        // consecutive wheel turns on one node are one undo step
+    Curve wheelCurve = Curve::Amount;
+    std::atomic<float>* bypassRaw = nullptr;
 };

@@ -1,5 +1,7 @@
 """CI parity test: the built plug-in, hosted by TamerHost, must produce the same audio as the
 Python reference model (reference/tamer_ref.py). Uses synthetic signals only.
+After the parity cases come checks the reference model has no say in: the same render twice gives the same
+file, reset(), a stereo-mode switch in the middle, state save / restore, a state saved by 1.3.2, odd sample rates.
 
 usage: python tests/ci_parity.py <TamerHost executable> <Tamer.vst3 | Tamer.component> <work dir>
 exit code 0 = all cases pass
@@ -98,6 +100,8 @@ def norm_args(p: PluginParams, base: PluginParams = PluginParams()):
     for name, attr in [("Sidechain", "sidechain"), ("SC Listen", "sc_listen")]:
         if getattr(p, attr) != getattr(base, attr):
             args.append(f"{name}=@{1.0 if getattr(p, attr) else 0.0}")
+    if p.target != base.target:
+        args.append(f"Process=@{p.target / 2.0}")
     stypes = {"bell": 0, "lowshelf": 1, "highshelf": 2}
     for i, (n, d) in enumerate(zip(p.sens_nodes, base.sens_nodes)):
         pre = f"Sens Node {i + 1} "
@@ -155,6 +159,16 @@ def with_(p: PluginParams, **kw) -> PluginParams:
 
 
 # ---------------------------------------------------------------- cases
+def with_bad_samples(x, at):
+    """A burst of NaN / Inf / absurdly large samples (a broken plug-in upstream)."""
+    y = x.copy()
+    y[at:at + 48] = np.nan
+    y[at + 48:at + 64] = np.inf
+    y[at + 64] = -np.inf
+    y[at + 65] = 1.0e25
+    return y
+
+
 voice44 = synth_voice(44100, 10, 1)
 voice48 = synth_voice(48000, 10, 2)
 inputs = {
@@ -166,10 +180,33 @@ inputs = {
     # sidechain sources (different material from the main input)
     "scnoise_m44": (noise_resonance(44100, 10, 5)[:, None], 44100),
     "scvoice_s48": (stereo_of(synth_voice(48000, 10, 7), 48000), 48000),
+    # 1.4: higher sample rates (FFT 4096 / 8192)
+    "voice_s96": (stereo_of(synth_voice(96000, 4, 11), 96000), 96000),
+    "voice_m88": (synth_voice(88200, 4, 12)[:, None], 88200),
+    "voice_m192": (synth_voice(192000, 3, 13)[:, None], 192000),
 }
+# 1.4: bad samples at the inputs
+inputs["voicenan_s44"] = (with_bad_samples(inputs["voice_s44"][0], 3 * 44100), 44100)
+inputs["scnoisenan_m44"] = (with_bad_samples(inputs["scnoise_m44"][0], 2 * 44100), 44100)
+# 1.4: L == R, for the stereo-mode switch
+inputs["voice_d44"] = (np.repeat(voice44[:4 * 44100, None], 2, axis=1), 44100)
+# 1.4: sample rates no audio interface runs at (below 8 kHz the harmonic guard used to read past the spectrum)
+def low_rate_signal(fs, seconds, seed):
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(fs * seconds)) / fs
+    y = 0.2 * pink(len(t), rng) + sum(np.sin(2 * np.pi * f * t) / k for k, f in enumerate([200, 400, 600, 900], 1))
+    return y / np.max(np.abs(y)) * 0.5
+
+
+inputs["voice_m6"] = (low_rate_signal(6000, 3, 14)[:, None], 6000)
+inputs["voice_m3"] = (low_rate_signal(3000, 3, 15)[:, None], 3000)
 for name, (x, fs) in inputs.items():
     sf.write(os.path.join(WORK, name + ".wav"), x.astype(np.float32), fs, subtype="FLOAT")
 
+RANDOM = ["--block", "512", "--random"]
+
+# (title, input, parameters, sidechain input or None, options)
+#   options: block = host block arguments, late = parameter names set right before the render (--late)
 CASES = [
     ("defaults, mono 44.1k", "voice_m44", PluginParams()),
     ("defaults, stereo 48k", "voice_s48", PluginParams()),
@@ -195,32 +232,192 @@ CASES = [
     ("sidechain Listen, stereo 44.1k", "voice_s44", PluginParams(sidechain=True, sc_listen=True), "scnoise_m44"),
     ("sidechain on, nothing connected, mono 48k", "voice_m48", PluginParams(sidechain=True)),
     ("Listen while sidechain is off does nothing, mono 44.1k", "voice_m44", PluginParams(sc_listen=True), "scnoise_m44"),
+    # 1.4: NaN / Inf / absurd samples at the inputs are silence and leave nothing behind
+    ("bad samples in the input, stereo 44.1k", "voicenan_s44", PluginParams()),
+    ("bad samples in the input, bypassed, stereo 44.1k", "voicenan_s44", PluginParams(bypass=True)),
+    ("bad samples in the sidechain, mono 44.1k", "voice_m44", PluginParams(sidechain=True, depth=10.0),
+     "scnoisenan_m44"),
+    # 1.4: Process (only one channel is cut)
+    ("Process Mid only, M/S, link 30, custom, stereo 48k", "voice_s48", with_(custom(ms=True, link=30.0), target=1)),
+    ("Process Right only, L/R, link 0, stereo 44.1k", "voice_s44", PluginParams(link=0.0, target=2, depth=10.0)),
+    ("Process Mid only + sidechain, M/S, stereo 48k", "voice_s48",
+     PluginParams(ms=True, target=1, sidechain=True, depth=10.0), "scvoice_s48"),
+    ("Process Side only, M/S, link 100, stereo 44.1k", "voice_s44", PluginParams(ms=True, target=2, depth=10.0)),
+    ("Process set on a mono track changes nothing, mono 44.1k", "voice_m44", PluginParams(target=2)),
+    # 1.4: an offline render started right after a Q change uses the new Q from the first sample
+    ("Q changed right before an offline render, mono 44.1k", "voice_m44", PluginParams(q=85.0, depth=10.0), None,
+     dict(late=["Q"])),
+    # 1.4: block sizes that are not a multiple of the hop, the real-time path, higher sample rates
+    ("custom, fixed blocks of 300, stereo 48k", "voice_s48", custom(), None, dict(block=["--block", "300"])),
+    ("defaults, fixed blocks of 4096, mono 44.1k", "voice_m44", PluginParams(), None, dict(block=["--block", "4096"])),
+    ("defaults, real-time mode, stereo 44.1k", "voice_s44", PluginParams(), None, dict(block=RANDOM + ["--realtime"])),
+    ("defaults, stereo 96k (FFT 4096)", "voice_s96", PluginParams()),
+    ("custom, stereo 96k, fixed blocks of 300", "voice_s96", custom(), None, dict(block=["--block", "300"])),
+    ("auto gain + depth 10, mono 88.2k", "voice_m88", PluginParams(auto_gain=True, depth=10.0)),
+    ("depth 10, mono 192k (FFT 8192)", "voice_m192", PluginParams(depth=10.0)),
 ]
 
 fails = 0
+total = 0
+
+
+def host(inp, out, extra, timeout=900):
+    return subprocess.run([HOST, PLUGIN, inp, out] + extra, capture_output=True, text=True, timeout=timeout)
+
+
+def report(ok, title, detail=""):
+    global fails, total
+    total += 1
+    fails += 0 if ok else 1
+    print(f"[{'OK  ' if ok else 'FAIL'}] {title:62s} {detail}", flush=True)
+    return ok
+
+
+def wav(name):
+    return os.path.join(WORK, name + ".wav")
+
+
+def read(path):
+    return sf.read(path, dtype="float64", always_2d=True)[0]
+
+
+def db(v, ref=1.0):
+    return 20 * np.log10(max(v, 1e-30) / max(ref, 1e-30))
+
+
 for i, (title, base, p, *rest) in enumerate(CASES):
     scn = rest[0] if rest else None
-    inp = os.path.join(WORK, base + ".wav")
+    opts = rest[1] if len(rest) > 1 else {}
+    inp = wav(base)
     out = os.path.join(WORK, f"{base}_out{i}.wav")
-    sc_args = ["--sc", os.path.join(WORK, scn + ".wav")] if scn else []
-    r = subprocess.run([HOST, PLUGIN, inp, out, "--block", "512", "--random"] + sc_args + norm_args(p),
-                       capture_output=True, text=True, timeout=600)
+    sc_args = ["--sc", wav(scn)] if scn else []
+    args, late = [], []
+    for a in norm_args(p):
+        if a.split("=")[0] in opts.get("late", []):
+            late += ["--late", a]
+        else:
+            args.append(a)
+    r = host(inp, out, opts.get("block", RANDOM) + sc_args + args + late)
     if r.returncode != 0:
-        print(f"[FAIL] {title}: host exit {r.returncode}\n{r.stdout}\n{r.stderr}")
-        fails += 1
+        report(False, title, f"host exit {r.returncode}\n{r.stdout[-600:]}\n{r.stderr[-300:]}")
         continue
     x, fs = sf.read(inp, dtype="float64", always_2d=True)
-    y, _ = sf.read(out, dtype="float64", always_2d=True)
-    scx = sf.read(os.path.join(WORK, scn + ".wav"), dtype="float64", always_2d=True)[0] if scn else None
+    y = read(out)
+    scx = read(wav(scn)) if scn else None
     ref = Engine(fs, x.shape[1], p).process(x, sc=scx)
-    d = np.abs(y - ref)
+    finite = bool(np.all(np.isfinite(y)))
+    d = np.abs(np.where(np.isfinite(y), y, 0.0) - ref)
     peak = max(np.max(np.abs(ref)), 1e-12)
-    worst = 20 * np.log10(max(d.max(), 1e-30) / peak)
-    finite = np.all(np.isfinite(y))
-    ok = finite and worst < -60.0
-    fails += 0 if ok else 1
+    worst = db(d.max(), peak)
     fmt = [l for l in r.stdout.splitlines() if l.startswith("format:")]
-    print(f"[{'OK  ' if ok else 'FAIL'}] {title:62s} max err {worst:7.1f} dB re peak"
-          f"{'' if finite else ' NON-FINITE'}  ({fmt[0] if fmt else ''})")
-print("ALL OK" if fails == 0 else f"{fails} FAILED")
+    report(finite and worst < -60.0, title,
+           f"max err {worst:7.1f} dB re peak{'' if finite else ' NON-FINITE'}  ({fmt[0] if fmt else ''})")
+
+# ---------------------------------------------------------------- checks without the reference model
+IS_VST3 = PLUGIN.lower().rstrip("/\\").endswith(".vst3")
+
+
+def render(tag, base, extra):
+    out = os.path.join(WORK, f"x_{tag}.wav")
+    if os.path.exists(out):
+        os.remove(out)
+    r = host(wav(base), out, extra)
+    return r, (read(out) if r.returncode == 0 and os.path.exists(out) else None)
+
+
+# the same offline render twice is the same file, also while Q changes during the render
+for tag, title, extra in [
+    ("q_at", "Q changed twice during an offline render: same file twice",
+     ["--block", "512", "--at", "44100", "Q=@0.9", "--at", "132300", "Q=@0.15", "Depth=@0.5"]),
+    ("q_stress", "Q changed every 7th block, offline: same file twice",
+     ["--block", "512", "--stressq", "Depth=@0.5"]),
+]:
+    ra, a = render(tag + "_a", "voice_s44", extra)
+    rb, b = render(tag + "_b", "voice_s44", extra)
+    if a is None or b is None:
+        report(False, title, f"host exit {ra.returncode} / {rb.returncode}")
+    else:
+        diff = float(np.max(np.abs(a - b)))
+        report(diff == 0.0 and bool(np.all(np.isfinite(a))), title, f"max difference {diff:.3g}")
+
+# ... and the change is really in the render: it is heard one latency after the block it was made in
+ra, a = render("q_at_c", "voice_s44", ["--block", "512", "Depth=@0.5"])
+rb, b = render("q_at_a2", "voice_s44", ["--block", "512", "--at", "44100", "Q=@0.9", "Depth=@0.5"])
+if a is None or b is None:
+    report(False, "Q change in an offline render lands on its block", "host failed")
+else:
+    N = 2048
+    first = np.flatnonzero(np.max(np.abs(a - b), axis=1) > 1e-7)
+    where = int(first[0]) if len(first) else -1
+    report(44100 <= where <= 44100 + N + 4 * 512, "Q change in an offline render lands on its block",
+           f"first differing sample {where} (changed at 44100, latency {N})")
+
+# a host reset between two passes: nothing of the first pass comes out afterwards. For an Audio Unit this is the
+# unit's reset alone; JUCE's VST3 hosting also deactivates and prepares the plug-in again, so for the VST3 it is
+# not reset() on its own (tools/TamerUiShot.cpp calls reset() directly)
+r, _ = render("reset", "voice_s44", ["--block", "512", "--reset", "Depth=@0.5", "Auto Gain=@1.0"])
+tail = [l for l in r.stdout.splitlines() if l.startswith("reset:")]
+report(r.returncode == 0 and len(tail) == 1, "reset(): silence in gives silence out",
+       tail[0] if tail else f"host exit {r.returncode}")
+
+# stereo mode switched while audio runs (Depth 0, so the output has to stay the delayed input)
+for tag, title, extra in [
+    ("ms_on", "Stereo Mode L/R -> Mid/Side while running: no burst", ["--at", "66150", "Stereo Mode=@1.0"]),
+    ("ms_off", "Stereo Mode Mid/Side -> L/R while running: no burst",
+     ["Stereo Mode=@1.0", "--at", "66150", "Stereo Mode=@0.0"]),
+]:
+    r, y = render(tag, "voice_d44", ["--block", "512", "Depth=@0.0"] + extra)
+    if y is None:
+        report(False, title, f"host exit {r.returncode}")
+        continue
+    x = read(wav("voice_d44"))
+    N = 2048
+    err = float(np.max(np.abs(y[N:] - x[:-N])))
+    report(err < 1e-4, title, f"max |out - delayed in| {db(err, np.max(np.abs(x))):.1f} dB re peak")
+
+# Process "Left only": the right channel is the delayed input, untouched
+r, y = render("target_left", "voice_s44", RANDOM + ["Process=@0.5", "Depth=@0.6", "Link=@0.0"])
+if y is None:
+    report(False, "Process Left only: the right channel passes unchanged", f"host exit {r.returncode}")
+else:
+    x = read(wav("voice_s44"))
+    N = 2048
+    err = float(np.max(np.abs(y[N:, 1] - x[:-N, 1])))
+    cut = float(np.max(np.abs(y[N:, 0] - x[:-N, 0])))
+    report(err < 1e-4 and cut > 1e-3, "Process Left only: the right channel passes unchanged",
+           f"right {db(err):.1f} dBFS off the input, left changed by up to {db(cut):.1f} dBFS")
+
+# state: save / restore into a second instance
+r, _ = render("state", "voice_s44",
+              ["--block", "512", "--state"] + norm_args(with_(custom(), target=2, sens_nodes=sens_shelves())))
+line = [l for l in r.stdout.splitlines() if l.startswith("state round trip")]
+report(r.returncode == 0 and len(line) == 1, "state save / restore round trip",
+       line[0] if line else f"host exit {r.returncode}")
+
+if IS_VST3:
+    # a state saved by Tamer 1.3.2 (VST3), loaded into an instance where a parameter added in 1.4 is not at
+    # its default: what the old state does not know goes back to the default, the rest is what was saved
+    OLD_STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "state_1.3.2_vst3.bin")
+    r, _ = render("oldstate", "voice_s44", ["--block", "512", "--loadstate", OLD_STATE, "Process=@1.0", "Depth=@0.1"])
+    vals = {}
+    for l in r.stdout.splitlines():
+        if l.startswith("param: "):
+            k, v = l[7:].split(" = ", 1)
+            vals[k] = v.split(" | ")[0]
+    want = {"Process": "Both", "Depth": "9.5 dB", "Sensitivity": "62.0 %", "Stereo Mode": "Mid/Side",
+            "Sens Node 1 On": "On", "Node 3 Freq": "3.50 kHz", "Link": "30 %", "Auto Gain": "On"}
+    bad = [f"{k}: {vals.get(k)} (want {v})" for k, v in want.items() if vals.get(k) != v]
+    report(r.returncode == 0 and not bad, "state saved by 1.3.2 loads, Process back to Both", "; ".join(bad))
+
+    # sample rates below 8 kHz
+    for base in ["voice_m6", "voice_m3"]:
+        ok, detail = True, ""
+        for k in range(3):
+            r, y = render(f"{base}_{k}", base, ["--block", "512", "Depth=@0.5"])
+            if y is None or not np.all(np.isfinite(y)):
+                ok, detail = False, f"run {k + 1}: host exit {r.returncode}"
+                break
+        report(ok, f"{inputs[base][1]} Hz sample rate: renders (3 runs)", detail)
+
+print(f"{total} checks, " + ("ALL OK" if fails == 0 else f"{fails} FAILED"))
 sys.exit(1 if fails else 0)

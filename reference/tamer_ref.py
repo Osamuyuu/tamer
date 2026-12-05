@@ -1,9 +1,10 @@
 """Reference model of the Tamer plugin (streaming, same framing/latency as the C++ engine).
 
 Built on the prototype in tamer_dsp.py; with default parameters it reproduces that prototype exactly.
-Adds: Q (= sharpness), Sensitivity, Mix, Output, Threshold/Slope (level floor), priority-curve nodes,
-stereo Link % and Mid/Side, Auto Gain, sensitivity-curve nodes (per-frequency Sensitivity offset) and an
-external sidechain (detection on the sidechain, cuts on the main input; Listen outputs the sidechain).
+Adds: Q (= sharpness), Sensitivity, Mix, Output, Threshold/Slope (level floor), amount-curve nodes,
+stereo Link % and Mid/Side, Auto Gain, sensitivity-curve nodes (per-frequency Sensitivity offset), an
+external sidechain (detection on the sidechain, cuts on the main input; Listen outputs the sidechain),
+Process (cut only one of the two channels) and the input guard (NaN / Inf / absurd samples are silence).
 tests/ci_parity.py checks the built plug-in against this model.
 
 Streaming framing (identical in C++):
@@ -95,6 +96,17 @@ class PluginParams:
     sidechain: bool = False   # detect on the sidechain input
     sc_listen: bool = False   # output the sidechain (only while sidechain is on)
     sens_nodes: list = field(default_factory=default_sens_nodes)
+    target: int = 0           # Process: 0 both channels, 1 only the first (L / Mid), 2 only the second (R / Side)
+
+
+BAD_SAMPLE = 2.0 ** 24        # at and above this magnitude (+144 dBFS), and NaN / Inf, an input sample is silence
+
+
+def clean_input(x: np.ndarray) -> np.ndarray:
+    x = np.asarray(x, dtype=float)
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(x) & (np.abs(x) < BAD_SAMPLE)
+    return np.where(ok, x, 0.0)
 
 
 def threshold_from_sens(sens: float) -> float:
@@ -223,13 +235,14 @@ class Engine:
         K, p = self.K, self.p
         N, H = K.N, self.hop
         norm = ola_norm(N, H)
+        x = clean_input(x)
         n, ch = x.shape
         ms = p.ms and ch == 2
         xp = np.stack([(x[:, 0] + x[:, 1]) * 0.5, (x[:, 0] - x[:, 1]) * 0.5], 1) if ms else x
         # sidechain mapped onto the main layout: mono into stereo feeds both, stereo into mono is summed
         scm = np.zeros((n, ch))
         if sc is not None:
-            sc = np.asarray(sc, dtype=float)
+            sc = clean_input(sc)
             if sc.ndim == 1:
                 sc = sc[:, None]
             L = min(len(sc), n)
@@ -270,8 +283,10 @@ class Engine:
                 else:
                     Rc = Rs
                 Rch.append(Rc)
+            if ch == 2 and p.target in (1, 2):
+                Rch[2 - p.target] = np.zeros_like(Rs)      # Process: the other channel passes uncut
             if return_red:
-                reds.append(np.mean(Rch, axis=0))
+                reds.append(Rch[p.target - 1] if (ch == 2 and p.target in (1, 2)) else np.mean(Rch, axis=0))
             for ci in range(ch):
                 gk = 10.0 ** (-(K.B @ Rch[ci]) / 20.0)
                 yf = np.fft.irfft(X[:, ci] * gk, n=N) * K.win

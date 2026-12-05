@@ -41,6 +41,7 @@ struct EngineParams
     bool delta = false, bypass = false, midSide = false, autoGain = false;
     bool sidechain = false;   // detect on the sidechain input, cut the main input
     bool scListen = false;    // output the sidechain input (only while sidechain is on)
+    int target = 0;           // which channel is cut: 0 both, 1 first (L / Mid), 2 second (R / Side); stereo only
     NodeParams nodes[kNumNodes];
     NodeParams sensNodes[kNumSensNodes];   // type: SensNodeType, amt: sensitivity offset in % (-100..100)
 };
@@ -59,7 +60,7 @@ struct Biquad
     void reset() noexcept { z1 = z2 = 0.0; }
 };
 
-/** Priority curve: product of node shapes, clipped to [0, 2]. Shared by engine and GUI. */
+/** Amount curve: product of node shapes, clipped to [0, 2]. Shared by engine and GUI. */
 double nodeWeightAt (double freqHz, const NodeParams* nodes, int numNodes) noexcept;
 
 /** Sensitivity curve: sum of the node offsets in % (Bell / Low Shelf / High Shelf), clipped to [-100, 100].
@@ -77,7 +78,9 @@ struct DisplayFrame
     int G = 0;
     float freq[kMaxGrid] {};
     float specDb[kMaxGrid] {};   // input level per grid point (dB)
-    float redDb[kMaxGrid] {};    // applied reduction (dB >= 0), mean over channels
+    float redDb[kMaxGrid] {};    // applied reduction (dB >= 0), mean over channels (or the Process channel)
+    float redPeakDb[kMaxGrid] {};   // largest redDb of every frame the display has not seen yet (at least)
+    juce::uint32 seq = 0;           // counts the published frames
 };
 
 /** Lock-free single-producer / single-consumer "latest value" buffer. */
@@ -110,12 +113,26 @@ public:
 
     /** Not real-time safe (allocates, builds kernels). Call from prepareToPlay. */
     void prepare (double sampleRate, int numChannels, const EngineParams& initial);
+
+    /** Clears delay lines, analysis and auto-gain state. Audio thread (or while no audio is running). */
     void reset() noexcept;
+
+    /** Any thread: the next process() call starts with a reset() (not while Bypass is fading in, see process()). */
+    void requestReset() noexcept { resetPending.store (true); }
     int getLatencySamples() const noexcept { return grid.N; }
     double getSampleRate() const noexcept { return grid.fs; }
 
-    /** Real-time safe. Call at the start of every block. */
-    void setParams (const EngineParams& p) noexcept;
+    /** Call at the start of every block. Real-time safe unless offline is true: an offline (non-realtime)
+        render builds the kernels for a changed Q right here, so the change lands on this block in every
+        render instead of whenever the background builder gets to it. */
+    void setParams (const EngineParams& p, bool offline = false);
+
+    /** Band Listen (GUI thread): while active the output is only the band around freqHz (widthOct wide at the
+        half-amplitude points) of the input, or of what Delta plays while Delta is on. A monitor state,
+        not a parameter. Has to be called again at least every 300 ms, otherwise the engine lets go by itself. */
+    void setAudition (float freqHz, float widthOct) noexcept;
+    void clearAudition() noexcept { audOn.store (false); }
+    bool isAuditioning() const noexcept { return audOn.load(); }
 
     /** Real-time safe, in place. sidechain: optional detection input (1 or 2 channels, same length);
         a stereo sidechain feeding a mono main is summed, a mono one feeding a stereo main feeds both. */
@@ -140,7 +157,9 @@ private:
     void detect (Detector& d, const float* P, float* Rout, const KernelSet& ks) noexcept;
     int bankIndex (const float* P, const KernelSet& ks) noexcept;
     void serviceKernels();
+    void buildKernelsIfNeeded (float q);
     void freeKernelSets();
+    void updateAuditionMask (float freqHz, float widthOct) noexcept;
     void updateCoefficients() noexcept;
     void recomputeCurves() noexcept;
 
@@ -151,8 +170,10 @@ private:
 
     std::atomic<KernelSet*> current { nullptr };
     std::atomic<float> requestedQ { 50.0f };
+    juce::CriticalSection kernelLock;                     // builtQ + retired (builder thread, offline audio thread)
     float builtQ = -1.0f;
-    std::vector<std::pair<KernelSet*, double>> retired;   // builder thread only
+    std::vector<std::pair<KernelSet*, double>> retired;
+    std::atomic<bool> resetPending { false };
     std::unique_ptr<Builder> builder;
 
     EngineParams params;
@@ -169,8 +190,24 @@ private:
     std::vector<float> cep, LP, taper;
     int cepK = 0, qmin = 0, qmax = 0;
     Detector shared, own[kMaxChannels];
+    bool ownActive = false;        // the per-channel detectors ran in the previous frame
+    bool anyFrame = false;         // a frame was analysed since the last reset
 
-    juce::SmoothedValue<float> sMix, sGain, sBypass, sDelta, sAuto, sListen;
+    // GR peak hold for the display: the largest reduction per grid point since the frame the display fetched last.
+    // Cleared only once the display has fetched the newest published frame, so no frame between two fetches is lost.
+    float redPeakAcc[kMaxGrid] {};
+    juce::uint32 publishedSeq = 0;                  // audio thread
+    std::atomic<juce::uint32> fetchedSeq { 0 };     // seq of the frame the display fetched last
+
+    // Band Listen
+    std::atomic<bool> audOn { false };
+    std::atomic<float> audFreq { 1000.0f }, audWidth { 0.5f };
+    std::atomic<juce::uint32> audStampMs { 0 };
+    bool audWanted = false, audRunning = false;
+    float audMaskFreq = -1.0f, audMaskWidth = -1.0f;
+    std::vector<float> audMask, audBuf[kMaxChannels], audAcc[kMaxChannels], audFifo[kMaxChannels];
+
+    juce::SmoothedValue<float> sMix, sGain, sBypass, sDelta, sAuto, sListen, sAud;
     TripleBuffer<DisplayFrame> disp;
 
     // auto gain: slow K-weighted loudness match of the mixed output to the dry input (see tamer_ref.auto_gain)

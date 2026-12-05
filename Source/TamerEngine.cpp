@@ -163,9 +163,9 @@ void Engine::freeKernelSets()
     retired.clear();
 }
 
-void Engine::serviceKernels()
+void Engine::buildKernelsIfNeeded (float q)
 {
-    const float q = requestedQ.load();
+    const juce::ScopedLock sl (kernelLock);
     if (q != builtQ)
     {
         auto ks = makeKernels (grid, q);
@@ -174,8 +174,14 @@ void Engine::serviceKernels()
         if (old != nullptr)
             retired.push_back ({ old, juce::Time::getMillisecondCounterHiRes() });
     }
+}
+
+void Engine::serviceKernels()
+{
+    buildKernelsIfNeeded (requestedQ.load());
 
     // the audio thread only touches a set during one frame (< 1 ms); keep retired ones for 1 s
+    const juce::ScopedLock sl (kernelLock);
     const double now = juce::Time::getMillisecondCounterHiRes();
     for (auto it = retired.begin(); it != retired.end();)
     {
@@ -199,6 +205,8 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
     builder.reset();
     freeKernelSets();
 
+    if (! (sampleRate > 0.0))   // a host that prepares before it knows the rate
+        sampleRate = 44100.0;
     grid = makeGrid (sampleRate);
     numCh = juce::jlimit (1, kMaxChannels, numChannels);
 
@@ -227,7 +235,12 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
         scFifo[c].assign ((size_t) H, 0.0f);
         scInBuf[c].assign ((size_t) N, 0.0f);
         scLine[c].assign ((size_t) N, 0.0f);
+        audBuf[c].assign ((size_t) (2 * N), 0.0f);
+        audAcc[c].assign ((size_t) N, 0.0f);
+        audFifo[c].assign ((size_t) H, 0.0f);
     }
+    audMask.assign ((size_t) nb, 0.0f);
+    audMaskFreq = audMaskWidth = -1.0f;
     scFft.assign ((size_t) (2 * N), 0.0f);
     shared.s.assign ((size_t) nb, 0.0f);
     shared.r.assign ((size_t) G, 0.0f);
@@ -238,7 +251,8 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
         v->assign ((size_t) G, 0.0f);
 
     // harmonic guard (cepstrum) constants, as in tamer_dsp.harmonic_spacing
-    cepK = (int) (kHgFmax / grid.df);
+    // (never past the spectrum or the cepstrum buffer: below 8 kHz sample rate 4 kHz is above Nyquist)
+    cepK = juce::jlimit (1, std::min (nb - 1, kCepN), (int) (kHgFmax / grid.df));
     LP.assign ((size_t) cepK, 0.0f);
     taper.resize ((size_t) cepK);
     for (int k = 0; k < cepK; ++k)
@@ -253,7 +267,10 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
     params = initial;
     requestedQ.store (initial.q);
     current.store (makeKernels (grid, initial.q).release());
-    builtQ = initial.q;
+    {
+        const juce::ScopedLock sl (kernelLock);
+        builtQ = initial.q;
+    }
 
     updateCoefficients();
     recomputeCurves();
@@ -264,6 +281,8 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
     sDelta.reset (sampleRate, 0.02);
     sAuto.reset (sampleRate, 0.05);
     sListen.reset (sampleRate, 0.02);
+    sAud.reset (sampleRate, 0.02);
+    sAud.setCurrentAndTargetValue (0.0f);
     sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, initial.mix) / 100.0f);
     sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (initial.outputDb));
     sBypass.setCurrentAndTargetValue (initial.bypass ? 1.0f : 0.0f);
@@ -303,12 +322,24 @@ void Engine::reset() noexcept
         std::fill (scLine[c].begin(), scLine[c].end(), 0.0f);
         std::fill (own[c].r.begin(), own[c].r.end(), 0.0f);
         own[c].init = false;
+        std::fill (audAcc[c].begin(), audAcc[c].end(), 0.0f);
+        std::fill (audFifo[c].begin(), audFifo[c].end(), 0.0f);
     }
     std::fill (shared.r.begin(), shared.r.end(), 0.0f);
     shared.init = false;
+    ownActive = false;
+    anyFrame = false;
+    audRunning = false;
+    std::fill (redPeakAcc, redPeakAcc + kMaxGrid, 0.0f);
     fifoPos = 0;
     dryPos = 0;
     resetAutoGain();
+
+    // nothing is left to fade from: the switches start where they are set
+    for (auto* s : { &sMix, &sGain, &sBypass, &sDelta, &sAuto, &sListen })
+        s->setCurrentAndTargetValue (s->getTargetValue());
+    sAud.setCurrentAndTargetValue (0.0f);
+    resetPending.store (false);
 }
 
 void Engine::resetAutoGain() noexcept
@@ -369,7 +400,38 @@ void Engine::recomputeCurves() noexcept
     }
 }
 
-void Engine::setParams (const EngineParams& p) noexcept
+void Engine::setAudition (float freqHz, float widthOct) noexcept
+{
+    audFreq.store (juce::jlimit (20.0f, 20000.0f, freqHz));
+    audWidth.store (juce::jlimit (0.1f, 4.0f, widthOct));
+    audStampMs.store (juce::Time::getMillisecondCounter());
+    audOn.store (true);
+}
+
+// Band-pass weights per FFT bin: 1 around the centre, raised-cosine skirts on a log-frequency axis,
+// half amplitude at +- widthOct / 2.
+void Engine::updateAuditionMask (float freqHz, float widthOct) noexcept
+{
+    audMaskFreq = freqHz;
+    audMaskWidth = widthOct;
+    const double h = 0.5 * (double) widthOct;
+    for (int k = 0; k < grid.nb; ++k)
+    {
+        const double f = (double) k * grid.df;
+        float m = 0.0f;
+        if (f > 0.0)
+        {
+            const double x = std::abs (std::log2 (f / (double) freqHz));
+            if (x <= 0.5 * h)
+                m = 1.0f;
+            else if (x < 1.5 * h)
+                m = (float) (0.5 * (1.0 + std::cos (kPi * (x - 0.5 * h) / h)));
+        }
+        audMask[(size_t) k] = m;
+    }
+}
+
+void Engine::setParams (const EngineParams& p, bool offline)
 {
     bool coef = p.attack != params.attack || p.release != params.release || p.depth != params.depth;
     bool curves = p.thresh != params.thresh || p.slope != params.slope || p.sens != params.sens;
@@ -380,6 +442,8 @@ void Engine::setParams (const EngineParams& p) noexcept
 
     if (p.q != params.q)
         requestedQ.store (p.q);
+    if (offline && prepared)
+        buildKernelsIfNeeded (p.q);   // may allocate and wait for the builder: fine in a non-realtime render
 
     params = p;
 
@@ -406,23 +470,37 @@ void Engine::process (float* const* ch, int numChannels, int numSamples,
     const int H = grid.H, N = grid.N;
     const int nC = std::min (numChannels, numCh);
     const bool stereo = numCh == 2;
-    const bool ms = params.midSide && stereo;
     const int nSc = sc != nullptr ? std::min (numScChannels, kMaxChannels) : 0;
+
+    if (resetPending.exchange (false))
+    {
+        // JUCE's Audio Unit wrapper also asks for a reset while audio runs: right after the host has switched
+        // Bypass on through the Audio Unit's bypass property. Clearing there would cut the 20 ms fade to the
+        // dry signal short and leave a gap as long as the latency (the delayed dry signal is cleared too).
+        // So while the fade towards Bypass is still under way nothing is cleared: the audio carries on as it
+        // does when Bypass is switched by its parameter.
+        if (! (params.bypass && sBypass.getCurrentValue() < 1.0f))
+            reset();
+    }
+
+    // Band Listen: on while the editor keeps asking for it
+    {
+        const juce::uint32 stamp = audStampMs.load();              // read before the clock: now >= stamp
+        const juce::uint32 now = juce::Time::getMillisecondCounter();
+        audWanted = audOn.load() && (now - stamp) < 300u;
+    }
+    sAud.setTargetValue (audWanted ? 1.0f : 0.0f);
 
     for (int i = 0; i < numSamples; ++i)
     {
         const float a = ch[0][i];
         const float b = stereo ? (nC > 1 ? ch[1][i] : a) : 0.0f;
 
-        float p0 = a, p1 = b;
-        if (ms)
-        {
-            p0 = 0.5f * (a + b);
-            p1 = 0.5f * (a - b);
-        }
-        inFifo[0][(size_t) fifoPos] = p0;
+        // the frames work on L/R or Mid/Side (see processFrame); everything outside them stays L/R,
+        // so switching the stereo mode while audio runs cannot leave half-converted samples behind
+        inFifo[0][(size_t) fifoPos] = a;
         if (stereo)
-            inFifo[1][(size_t) fifoPos] = p1;
+            inFifo[1][(size_t) fifoPos] = b;
 
         // sidechain mapped onto the main layout (mono into stereo feeds both, stereo into mono is summed)
         float s0 = 0.0f, s1 = 0.0f;
@@ -440,18 +518,14 @@ void Engine::process (float* const* ch, int numChannels, int numSamples,
                 s0 = nSc > 1 ? 0.5f * (sa + sb) : sa;
             }
         }
-        scFifo[0][(size_t) fifoPos] = ms ? 0.5f * (s0 + s1) : s0;
+        scFifo[0][(size_t) fifoPos] = s0;
         if (stereo)
-            scFifo[1][(size_t) fifoPos] = ms ? 0.5f * (s0 - s1) : s1;
+            scFifo[1][(size_t) fifoPos] = s1;
 
-        float w0 = outFifo[0][(size_t) fifoPos];
-        float w1 = stereo ? outFifo[1][(size_t) fifoPos] : 0.0f;
-        if (ms)
-        {
-            const float l = w0 + w1, r = w0 - w1;
-            w0 = l;
-            w1 = r;
-        }
+        const float w0 = outFifo[0][(size_t) fifoPos];
+        const float w1 = stereo ? outFifo[1][(size_t) fifoPos] : 0.0f;
+        const float u0 = audFifo[0][(size_t) fifoPos];
+        const float u1 = stereo ? audFifo[1][(size_t) fifoPos] : 0.0f;
 
         const float d0 = dryLine[0][(size_t) dryPos];
         const float d1 = stereo ? dryLine[1][(size_t) dryPos] : 0.0f;
@@ -472,6 +546,7 @@ void Engine::process (float* const* ch, int numChannels, int numSamples,
         const float del = sDelta.getNextValue();
         const float autoBlend = sAuto.getNextValue();
         const float lis = sListen.getNextValue();
+        const float aud = sAud.getNextValue();
 
         const float m0 = (1.0f - mix) * d0 + mix * w0;
         const float m1 = stereo ? (1.0f - mix) * d1 + mix * w1 : 0.0f;
@@ -496,18 +571,22 @@ void Engine::process (float* const* ch, int numChannels, int numSamples,
             updateAutoGain();
         const float ag = 1.0f + (agNow - 1.0f) * autoBlend;
 
-        auto combine = [&] (float d, float w, float m, float l) noexcept
+        // Band Listen with Delta on is the band of what Delta plays (the removed part, scaled by Mix like Delta)
+        const float audGain = gain * (1.0f + (mix - 1.0f) * del);
+
+        auto combine = [&] (float d, float w, float m, float l, float u) noexcept
         {
             const float normal = m * ag * gain;
             const float removed = mix * (d - w) * gain;
             float o = normal + (removed - normal) * del;
             o += (l - o) * lis;              // sidechain Listen
+            o += (u * audGain - o) * aud;    // Band Listen
             return o + (d - o) * byp;        // bypass wins over everything
         };
 
-        ch[0][i] = combine (d0, w0, m0, l0);
+        ch[0][i] = combine (d0, w0, m0, l0, u0);
         if (nC > 1)
-            ch[1][i] = combine (d1, w1, m1, l1);
+            ch[1][i] = combine (d1, w1, m1, l1, u1);
 
         if (++fifoPos == H)
         {
@@ -526,30 +605,59 @@ void Engine::processFrame() noexcept
     const int N = grid.N, H = grid.H, nb = grid.nb, G = grid.G;
     const float ps = (float) grid.pscale;
     const bool useSc = params.sidechain;
+    // Mid/Side is applied to the windowed frame here and undone after the inverse transform, so every
+    // frame is converted and converted back with the same setting and the buffers around it stay L/R
+    const bool ms = params.midSide && numCh == 2;
 
     for (int c = 0; c < numCh; ++c)
     {
         float* ib = inBuf[c].data();
         std::memmove (ib, ib + H, sizeof (float) * (size_t) (N - H));
         std::memcpy (ib + (N - H), inFifo[c].data(), sizeof (float) * (size_t) H);
+        float* sb = scInBuf[c].data();
+        std::memmove (sb, sb + H, sizeof (float) * (size_t) (N - H));
+        std::memcpy (sb + (N - H), scFifo[c].data(), sizeof (float) * (size_t) H);
+    }
 
+    for (int c = 0; c < numCh; ++c)
+    {
         float* fb = fftBuf[c].data();
-        for (int k = 0; k < N; ++k)
-            fb[k] = ib[k] * grid.win[(size_t) k];
+        if (ms)
+        {
+            const float* l = inBuf[0].data();
+            const float* r = inBuf[1].data();
+            const float sign = c == 0 ? 1.0f : -1.0f;
+            for (int k = 0; k < N; ++k)
+                fb[k] = 0.5f * (l[k] + sign * r[k]) * grid.win[(size_t) k];
+        }
+        else
+        {
+            const float* ib = inBuf[c].data();
+            for (int k = 0; k < N; ++k)
+                fb[k] = ib[k] * grid.win[(size_t) k];
+        }
         std::fill (fb + N, fb + 2 * N, 0.0f);
         fft->performRealOnlyForwardTransform (fb, true);
 
         // detection input: this channel, or the sidechain's matching channel
-        float* sb = scInBuf[c].data();
-        std::memmove (sb, sb + H, sizeof (float) * (size_t) (N - H));
-        std::memcpy (sb + (N - H), scFifo[c].data(), sizeof (float) * (size_t) H);
-
         const float* src = fb;
         if (useSc)
         {
             float* tb = scFft.data();
-            for (int k = 0; k < N; ++k)
-                tb[k] = sb[k] * grid.win[(size_t) k];
+            if (ms)
+            {
+                const float* l = scInBuf[0].data();
+                const float* r = scInBuf[1].data();
+                const float sign = c == 0 ? 1.0f : -1.0f;
+                for (int k = 0; k < N; ++k)
+                    tb[k] = 0.5f * (l[k] + sign * r[k]) * grid.win[(size_t) k];
+            }
+            else
+            {
+                const float* sb = scInBuf[c].data();
+                for (int k = 0; k < N; ++k)
+                    tb[k] = sb[k] * grid.win[(size_t) k];
+            }
             std::fill (tb + N, tb + 2 * N, 0.0f);
             fft->performRealOnlyForwardTransform (tb, true);
             src = tb;
@@ -575,9 +683,25 @@ void Engine::processFrame() noexcept
     const float link = juce::jlimit (0.0f, 100.0f, params.link) / 100.0f;
     const bool useOwn = numCh == 2 && link < 1.0f;
 
+    // Link lowered from 100 % while audio runs: the per-channel detectors take over from where the shared
+    // one is now (they were not running, what they last held belongs to some earlier passage).
+    // From the very first frame they simply start on their own channel, like the shared one.
+    if (useOwn && ! ownActive && anyFrame)
+    {
+        for (int c = 0; c < numCh; ++c)
+        {
+            own[c].s = shared.s;      // same sizes: no allocation
+            own[c].r = shared.r;
+            own[c].init = shared.init;
+        }
+    }
+    const bool seeded = useOwn && ! ownActive && anyFrame;
+    ownActive = useOwn;
+    anyFrame = true;
+
     for (int c = 0; c < numCh; ++c)
     {
-        if (useOwn)
+        if (useOwn && ! seeded)
         {
             detect (own[c], P[c].data(), Rown[c].data(), *ks);
             for (int i = 0; i < G; ++i)
@@ -589,39 +713,118 @@ void Engine::processFrame() noexcept
         }
     }
 
+    // Process: only one channel is cut, the other passes through the same transform untouched
+    const int target = numCh == 2 ? juce::jlimit (0, 2, params.target) : 0;
+    if (target != 0)
+        std::fill (Rch[(size_t) (2 - target)].begin(), Rch[(size_t) (2 - target)].end(), 0.0f);
+
+    // Band Listen: a second output made from the same frames, the normal output is computed as always
+    const bool audNow = audWanted || sAud.getCurrentValue() > 0.0f;
+    if (audNow)
+    {
+        const float af = audFreq.load(), aw = audWidth.load();
+        if (af != audMaskFreq || aw != audMaskWidth)
+            updateAuditionMask (af, aw);
+    }
+    else if (audRunning)
+    {
+        for (int c = 0; c < numCh; ++c)
+        {
+            std::fill (audAcc[c].begin(), audAcc[c].end(), 0.0f);
+            std::fill (audFifo[c].begin(), audFifo[c].end(), 0.0f);
+        }
+    }
+    audRunning = audNow;
+    const bool audRemoved = params.delta;
+
     constexpr float dbToNep = 0.11512925464970229f;   // ln(10) / 20
     for (int c = 0; c < numCh; ++c)
     {
         grid.B.mul (Rch[c].data(), Rb.data());
         float* fb = fftBuf[c].data();
-        for (int k = 0; k < nb; ++k)
+        float* ab = audBuf[c].data();
+        if (audNow)
         {
-            const float g = std::exp (-Rb[(size_t) k] * dbToNep);
-            fb[2 * k] *= g;
-            fb[2 * k + 1] *= g;
+            for (int k = 0; k < nb; ++k)
+            {
+                const float g = std::exp (-Rb[(size_t) k] * dbToNep);
+                const float m = audMask[(size_t) k] * (audRemoved ? 1.0f - g : 1.0f);
+                ab[2 * k] = fb[2 * k] * m;
+                ab[2 * k + 1] = fb[2 * k + 1] * m;
+                fb[2 * k] *= g;
+                fb[2 * k + 1] *= g;
+            }
+            fft->performRealOnlyInverseTransform (ab);
+        }
+        else
+        {
+            for (int k = 0; k < nb; ++k)
+            {
+                const float g = std::exp (-Rb[(size_t) k] * dbToNep);
+                fb[2 * k] *= g;
+                fb[2 * k + 1] *= g;
+            }
         }
         fft->performRealOnlyInverseTransform (fb);
-
-        float* acc = outAcc[c].data();
-        for (int k = 0; k < N; ++k)
-            acc[k] += fb[k] * grid.win[(size_t) k];
-        for (int k = 0; k < H; ++k)
-            outFifo[c][(size_t) k] = acc[k] * kOlaNorm;
-        std::memmove (acc, acc + H, sizeof (float) * (size_t) (N - H));
-        std::fill (acc + (N - H), acc + N, 0.0f);
     }
 
+    if (ms)
+    {
+        auto decode = [N] (float* m, float* s) noexcept
+        {
+            for (int k = 0; k < N; ++k)
+            {
+                const float l = m[k] + s[k], r = m[k] - s[k];
+                m[k] = l;
+                s[k] = r;
+            }
+        };
+        decode (fftBuf[0].data(), fftBuf[1].data());
+        if (audNow)
+            decode (audBuf[0].data(), audBuf[1].data());
+    }
+
+    auto overlapAdd = [this, N, H] (const float* frame, std::vector<float>& accV, std::vector<float>& fifo) noexcept
+    {
+        float* acc = accV.data();
+        for (int k = 0; k < N; ++k)
+            acc[k] += frame[k] * grid.win[(size_t) k];
+        for (int k = 0; k < H; ++k)
+            fifo[(size_t) k] = acc[k] * kOlaNorm;
+        std::memmove (acc, acc + H, sizeof (float) * (size_t) (N - H));
+        std::fill (acc + (N - H), acc + N, 0.0f);
+    };
+    for (int c = 0; c < numCh; ++c)
+    {
+        overlapAdd (fftBuf[c].data(), outAcc[c], outFifo[c]);
+        if (audNow)
+            overlapAdd (audBuf[c].data(), audAcc[c], audFifo[c]);
+    }
+
+    // display: spectrum, reduction now, and the largest reduction of every frame since the GUI last looked
+    // (the GUI only ever sees the newest frame, short cuts between two of its ticks would be lost). The sum starts
+    // again only when the GUI has fetched the newest frame: if it fetched an older one, the frames after that one
+    // stay in (a frame may be counted twice, which a maximum does not mind, but none is dropped).
+    if (fetchedSeq.load (std::memory_order_acquire) == publishedSeq)
+        std::fill (redPeakAcc, redPeakAcc + kMaxGrid, 0.0f);
     auto& f = disp.writeSlot();
     f.G = G;
     for (int i = 0; i < G; ++i)
     {
         f.freq[i] = (float) grid.g[(size_t) i];
         f.specDb[i] = 10.0f * std::log10 (dispPg[(size_t) i] + kEps);
-        float r = Rch[0][(size_t) i];
-        if (numCh == 2)
-            r = 0.5f * (r + Rch[1][(size_t) i]);
+        float r;
+        if (target != 0)
+            r = Rch[(size_t) (target - 1)][(size_t) i];
+        else if (numCh == 2)
+            r = 0.5f * (Rch[0][(size_t) i] + Rch[1][(size_t) i]);
+        else
+            r = Rch[0][(size_t) i];
         f.redDb[i] = r;
+        redPeakAcc[i] = std::max (redPeakAcc[i], r);
+        f.redPeakDb[i] = redPeakAcc[i];
     }
+    f.seq = ++publishedSeq;
     disp.publish();
 }
 
@@ -711,6 +914,7 @@ bool Engine::fetchDisplay (DisplayFrame& out) noexcept
     if (! disp.fetch())
         return false;
     out = disp.readSlot();
+    fetchedSeq.store (out.seq, std::memory_order_release);   // the frames up to this one have been seen
     return true;
 }
 

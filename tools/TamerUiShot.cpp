@@ -4,7 +4,10 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <cstring>
+#include <functional>
 #include <iostream>
+#include <limits>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -58,6 +61,81 @@ static Image renderMenu (const PopupMenu& menu, LookAndFeel& lf, int highlighted
     return img;
 }
 
+// Counts parameter gestures, to catch one that is begun and never ended.
+struct GestureCounter : AudioProcessorListener
+{
+    int begins = 0, ends = 0;
+    void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (AudioProcessor*, const ChangeDetails&) override {}
+    void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int) override { ++begins; }
+    void audioProcessorParameterChangeGestureEnd (AudioProcessor*, int) override { ++ends; }
+};
+
+// Access to the protected state helpers of AudioProcessor.
+struct StateAccess : TamerAudioProcessor
+{
+    using AudioProcessor::copyXmlToBinary;
+    using AudioProcessor::getXmlFromBinary;
+};
+
+// Labels, text buttons and combo boxes whose text is wider than the room they have
+// (JUCE then squashes the letters or cuts the text off). tight: the texts that use most of their room,
+// for the log (fonts differ between systems, this shows how much is to spare).
+struct Tightness { std::vector<std::pair<int, String>> seen; };
+static Tightness tightness;
+static void noteTightness (const String& text, int need, int room)
+{
+    if (room > 0 && text.isNotEmpty())
+        tightness.seen.push_back ({ need * 100 / room, text });
+}
+
+static void findCrampedText (Component& c, LookAndFeel& lf, StringArray& out)
+{
+    if (auto* l = dynamic_cast<Label*> (&c))
+    {
+        // (the label inside a combo box is measured with the box)
+        if (dynamic_cast<ComboBox*> (l->getParentComponent()) == nullptr)
+        {
+            const int room = l->getWidth() - l->getBorderSize().getLeftAndRight();
+            const int need = GlyphArrangement::getStringWidthInt (lf.getLabelFont (*l), l->getText());
+            noteTightness (l->getText(), need, room);
+            if (l->getText().isNotEmpty() && need > room)
+                out.add ("label \"" + l->getText() + "\" needs " + String (need) + " px, has " + String (room));
+        }
+    }
+    else if (auto* b = dynamic_cast<TextButton*> (&c))
+    {
+        const auto font = lf.getTextButtonFont (*b, b->getHeight());
+        const int cornerSize = jmin (b->getHeight(), b->getWidth()) / 2;
+        const int indent = jmin (roundToInt (font.getHeight() * 0.6f), 2 + cornerSize / 2);
+        const int room = b->getWidth() - 2 * indent;
+        const int need = GlyphArrangement::getStringWidthInt (font, b->getButtonText());
+        noteTightness (b->getButtonText(), need, room);
+        if (need > room)
+            out.add ("button \"" + b->getButtonText() + "\" needs " + String (need) + " px, has " + String (room));
+    }
+    else if (auto* cb = dynamic_cast<ComboBox*> (&c))
+    {
+        for (auto* child : cb->getChildren())
+            if (auto* l = dynamic_cast<Label*> (child))
+            {
+                const int room = l->getWidth() - l->getBorderSize().getLeftAndRight();
+                const auto font = lf.getComboBoxFont (*cb);
+                for (int i = 0; i < cb->getNumItems(); ++i)
+                {
+                    // every entry has to fit; the preset box (the long one) also adds " *" to a changed preset
+                    const int need = GlyphArrangement::getStringWidthInt (font, cb->getItemText (i) + (cb->getNumItems() >= 7 ? " *" : ""));
+                    noteTightness (cb->getItemText (i), need, room);
+                    if (need > room)
+                        out.add ("box entry \"" + cb->getItemText (i) + "\" needs " + String (need) + " px, has " + String (room));
+                }
+            }
+    }
+    for (auto* child : c.getChildren())
+        if (child->isVisible())
+            findCrampedText (*child, lf, out);
+}
+
 int main (int argc, char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -107,6 +185,12 @@ int main (int argc, char* argv[])
 
     auto runAudio = [&] (int from, int to)
     {
+#ifndef TAMER_OLD_SOURCES
+        // every run starts with an empty GR peak hold, so a screenshot shows the hold of the audio it was fed
+        for (auto* c : ed->getChildren())
+            if (auto* view = dynamic_cast<SpectrumView*> (c))
+                view->testResetGrPeak();
+#endif
         AudioBuffer<float> buf (nCh, block);
         MidiBuffer midi;
         for (int pos = from; pos < to; pos += block)
@@ -220,7 +304,7 @@ int main (int argc, char* argv[])
     {
         const auto p = sv->testNodePos (2);
         MouseWheelDetails w {};
-        w.deltaY = 0.1f;
+        w.deltaY = 0.25f;   // one notch
         sv->mouseWheelMove (mk (p, p, 0, false), w);
         settle();
         check ("wheel up -> width 1/1.15", get ("n2_width"), 1.0f / 1.15f, 0.01f);
@@ -356,7 +440,7 @@ int main (int argc, char* argv[])
         {
             const auto q = sv->testSensNodePos (0);
             MouseWheelDetails w {};
-            w.deltaY = 0.1f;
+            w.deltaY = 0.25f;
             sv->mouseWheelMove (mk (q, q, 0, false), w);
             settle();
             check ("sens: wheel up -> width 1/1.15", get ("s0_width"), 1.0f / 1.15f, 0.01f);
@@ -419,6 +503,30 @@ int main (int argc, char* argv[])
         check ("preset load resets the sensitivity curve", get ("s0_on") + get ("s1_on") + get ("s2_on") + get ("s3_on"), 0.0f, 0.0f);
     }
 
+    // The editor's timer is ticked by hand where a check depends on it, and the displays run on a test clock that
+    // only moves when the test moves it: no check depends on how fast this machine (or a CI runner) is.
+    auto* edT = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
+    if (edT == nullptr) { say ("FAIL: editor type"); return 3; }
+#ifndef TAMER_OLD_SOURCES
+    double fakeNowMs = Time::getMillisecondCounterHiRes();
+    auto useTestClock = [&] (bool on)
+    {
+        if (on)
+        {
+            fakeNowMs = jmax (fakeNowMs, Time::getMillisecondCounterHiRes());
+            tamer::setUiClockForTesting ([&fakeNowMs] { return fakeNowMs; });
+        }
+        else
+        {
+            tamer::setUiClockForTesting (nullptr);
+        }
+    };
+    auto tickAfter = [&] (double ms) { fakeNowMs += ms; edT->testTick(); };
+#else
+    auto useTestClock = [] (bool) {};
+    auto tickAfter = [&] (double ms) { MessageManager::getInstance()->runDispatchLoopUntil ((int) ms + 40); };
+#endif
+
     // 13) sidechain: SC switch, Listen only together with SC, status for not connected / silent / active,
     //     presets leave it alone
     {
@@ -428,14 +536,16 @@ int main (int argc, char* argv[])
         check ("sc: SC and Listen buttons exist", ok (scB != nullptr && lisB != nullptr), 1.0f, 0.0f);
         if (scB != nullptr && lisB != nullptr && sv != nullptr)
         {
+            useTestClock (true);
             check ("sc: Listen disabled while SC is off", ok (! lisB->isEnabled()), 1.0f, 0.0f);
             check ("sc: status off", ok (sv->getSidechainStatus() == St::Off), 1.0f, 0.0f);
             scB->triggerClick();
             settle();
             check ("sc: SC button switches the parameter on", get ("sc"), 1.0f, 0.0f);
+            tickAfter (20.0);
             check ("sc: Listen enabled with SC on", ok (lisB->isEnabled()), 1.0f, 0.0f);
             runAudio (0, len);   // the plain processor here has its sidechain bus switched off
-            settle();
+            tickAfter (20.0);
             check ("sc: status 'not connected' without a sidechain bus", ok (sv->getSidechainStatus() == St::NotConnected), 1.0f, 0.0f);
             savePng (*ed, File (prefix + "_sc_notconnected.png"));
             proc->presets.load (2);
@@ -470,15 +580,21 @@ int main (int argc, char* argv[])
                 settle();
             };
             runWithSc (silence);
+            tickAfter (700.0);   // "no signal" once nothing came for 0.6 s
             check ("sc: status 'no signal' with a silent sidechain", ok (sv->getSidechainStatus() == St::Silent), 1.0f, 0.0f);
             runWithSc (in);
+            tickAfter (20.0);
             check ("sc: status 'detecting' with a sidechain signal", ok (sv->getSidechainStatus() == St::Active), 1.0f, 0.0f);
             check ("sc: host feeds 2 sidechain channels", (float) proc->scChannels.load(), 2.0f, 0.0f);
             savePng (*ed, File (prefix + "_sc_active.png"));
             lisB->triggerClick();
             settle();
             runWithSc (in);
+            tickAfter (20.0);
             check ("sc: status 'listening'", ok (sv->getSidechainStatus() == St::Listening), 1.0f, 0.0f);
+            runWithSc (silence);
+            tickAfter (700.0);
+            check ("sc: 'no signal' again 0.6 s after the signal stopped", ok (sv->getSidechainStatus() == St::Silent), 1.0f, 0.0f);
             lisB->triggerClick();
             scB->triggerClick();
             settle();
@@ -487,12 +603,15 @@ int main (int argc, char* argv[])
             proc->setBusesLayout (lay);
             proc->prepareToPlay (sr, block);
             settle();
+            useTestClock (false);
         }
     }
 
     // 15) a DAW that hands over audio in bursts (large buffer, e.g. 4 x 512 samples at once, then ~46 ms of
-    //     nothing): a steady tone must give a steady meter and spectrum, not a display that sags between bursts
+    //     nothing): a steady tone must give a steady meter and spectrum, not a display that sags between bursts.
+    //     Six display ticks per burst, on the test clock.
     {
+        edT = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
         MeterView* mv = nullptr;
         for (auto* c : ed->getChildren())
             if (auto* m = dynamic_cast<MeterView*> (c))
@@ -511,8 +630,9 @@ int main (int argc, char* argv[])
             std::vector<float> meterSeen, specSeen;
             AudioBuffer<float> buf (nCh, block);
             MidiBuffer midi;
-            const int burstMs = (int) (4.0 * block * 1000.0 / sr);
+            const double tickMs = 4.0 * block * 1000.0 / sr / 6.0;
             int pos = 0, burst = 0;
+            useTestClock (true);
             while (pos + 4 * block <= n)
             {
                 for (int b = 0; b < 4; ++b, pos += block)
@@ -523,7 +643,7 @@ int main (int argc, char* argv[])
                 }
                 for (int k = 0; k < 6; ++k)
                 {
-                    MessageManager::getInstance()->runDispatchLoopUntil (burstMs / 6);
+                    tickAfter (tickMs);
                     if (burst >= 30)
                     {
                         meterSeen.push_back (mv->testLevel (0));
@@ -532,6 +652,7 @@ int main (int argc, char* argv[])
                 }
                 ++burst;
             }
+            useTestClock (false);
             auto range = [] (const std::vector<float>& v) { return *std::max_element (v.begin(), v.end()) - *std::min_element (v.begin(), v.end()); };
             say ("    meter " + String (*std::min_element (meterSeen.begin(), meterSeen.end()), 2) + " .. "
                  + String (*std::max_element (meterSeen.begin(), meterSeen.end()), 2) + " dB, spectrum at 1 kHz "
@@ -668,8 +789,10 @@ int main (int argc, char* argv[])
         proc2.reset();
         snapshotEditing ("_dark");
 
-        // Dark screenshots of the same states as the Sakura ones
+        // Dark screenshots of the same states as the Sakura ones (the engine starts from nothing, as it did
+        // for those: the test tone of the burst test above would otherwise still be in the analysis)
         proc->presets.load (0);
+        proc->prepareToPlay (sr, block);
         settle();
         runAudio (0, len);
         settle();
@@ -774,6 +897,1312 @@ int main (int argc, char* argv[])
         settle();
         check1 ("theme: back to Sakura", drawnIn (*ed, ThemeId::Sakura) > 0.5f);
         check1 ("theme: Sakura saved", tamer::ThemeManager::loadSaved() == ThemeId::Sakura);
+    }
+
+    //==========================================================================
+    // 1.4.0 regression tests. A check follows its action directly wherever the plug-in has to be right at
+    // once (Undo straight after a change, for instance). What the editor's timer shows is checked after one
+    // tick of that timer, run by the test itself, so no check waits on the clock.
+    {
+        auto expect = [&] (const String& what, bool cond) { check (what, cond ? 1.0f : 0.0f, 1.0f, 0.0f); };
+        TamerAudioProcessorEditor* ted = nullptr;
+#ifndef TAMER_OLD_SOURCES
+        auto pumpUntil = [&] (const std::function<bool()>& done)
+        {
+            if (ted != nullptr)
+                ted->testTick();
+            return done();
+        };
+#else
+        // (the 1.3.2 editor cannot be ticked from outside: pump messages until its timer has run)
+        auto pumpUntil = [] (const std::function<bool()>& done)
+        {
+            const double end = Time::getMillisecondCounterHiRes() + 5000.0;
+            while (! done() && Time::getMillisecondCounterHiRes() < end)
+                MessageManager::getInstance()->runDispatchLoopUntil (20);
+            return done();
+        };
+#endif
+        auto setN = [] (TamerAudioProcessor& pr, const char* id, float v)
+        {
+            auto* p = pr.apvts.getParameter (id);
+            p->setValueNotifyingHost (p->convertTo0to1 (v));
+        };
+        auto getN = [] (TamerAudioProcessor& pr, const char* id)
+        {
+            auto* p = pr.apvts.getParameter (id);
+            return p->convertFrom0to1 (p->getValue());
+        };
+        auto isBad = [] (float s)
+        {
+            uint32 bits;
+            std::memcpy (&bits, &s, sizeof (bits));
+            return (bits & 0x7f800000u) == 0x7f800000u;
+        };
+
+        ed.reset();
+        proc->presets.load (0);
+        proc->selectSlot (0);
+        proc->undoManager.clearUndoHistory();
+        ed.reset (proc->createEditor());
+        ed->setSize (1120, 680);
+        settle();
+        ted = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
+        auto* v = findView();
+        auto paintNow = [&] { ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f); };
+
+        auto evOn = [&] (Component* c, Point<float> pos, Point<float> down, int clicks, bool dragged, ModifierKeys mods = {})
+        {
+            return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
+                               MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
+                               c, c, Time::getCurrentTime(), down, Time::getCurrentTime(), clicks, dragged);
+        };
+        // a drag as JUCE delivers it: the component first, then the editor (which listens to all its children)
+        auto userDrag = [&] (Point<float> a, Point<float> b)
+        {
+            const auto d = evOn (v, a, a, 1, false);
+            v->mouseDown (d);
+            ted->mouseDown (d);
+            for (int s = 1; s <= 8; ++s)
+                v->mouseDrag (evOn (v, a + (b - a) * ((float) s / 8.0f), a, 1, true));
+            v->mouseUp (evOn (v, b, a, 1, true));
+        };
+        // smooth: precise deltas (trackpad, Magic Mouse); inertial: momentum after the fingers have left the trackpad
+        auto userWheel = [&] (Component* target, Point<float> pos, float deltaX, float deltaY, bool smooth = false,
+                              bool inertial = false)
+        {
+            MouseWheelDetails w {};
+            w.deltaX = deltaX;
+            w.deltaY = deltaY;
+            w.isSmooth = smooth;
+            w.isInertial = inertial;
+            target->mouseWheelMove (evOn (target, pos, pos, 0, false), w);
+        };
+        auto clickButton = [&] (const String& text)
+        {
+            if (auto* b = findButton (text))
+            {
+                ted->mouseDown (evOn (b, { 4.0f, 4.0f }, { 4.0f, 4.0f }, 1, false));
+                if (b->getClickingTogglesState())
+                    b->setToggleState (! b->getToggleState(), sendNotificationSync);
+                else if (b->onClick != nullptr)
+                    b->onClick();
+            }
+        };
+        std::vector<Knob*> knobList;
+        auto findKnobs = [&]
+        {
+            knobList.clear();
+            for (auto* c : ed->getChildren())
+                if (auto* k = dynamic_cast<Knob*> (c))
+                    knobList.push_back (k);
+        };
+        findKnobs();
+        auto knobSlider = [&] (int index) -> Slider*
+        {
+            if (index < (int) knobList.size())
+                for (auto* kc : knobList[(size_t) index]->getChildren())
+                    if (auto* sl = dynamic_cast<Slider*> (kc))
+                        return sl;
+            return nullptr;
+        };
+        auto knobBox = [&] (int index) -> Label*
+        {
+            if (index < (int) knobList.size())
+                for (auto* kc : knobList[(size_t) index]->getChildren())
+                    if (auto* l = dynamic_cast<Label*> (kc); l != nullptr && l->isEditableOnDoubleClick())
+                        return l;
+            return nullptr;
+        };
+        auto reopen = [&]
+        {
+            ed.reset();
+            ed.reset (proc->createEditor());
+            ed->setSize (1120, 680);
+            settle();
+            ted = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
+            v = findView();
+            findKnobs();
+        };
+        const float cx = v->testPlot().getCentreX();
+
+        //----------------------------------------------------------------------
+        // Undo right after a change undoes that change (no waiting in between)
+        say ("undo:");
+        userDrag ({ cx, v->testYForDb (-90.0f) }, { cx, v->testYForDb (-70.0f) });
+        check ("undo: threshold dragged to -70 dB", get ("thresh"), -70.0f, 0.6f);
+        clickButton ("Undo");
+        check ("undo: Undo right after the drag restores -90 dB", get ("thresh"), -90.0f, 0.2f);
+        clickButton ("Redo");
+        check ("undo: Redo brings -70 dB back", get ("thresh"), -70.0f, 0.6f);
+        settle();   // some idle time, then a single click on a switch and Undo straight away
+        clickButton ("Delta");
+        check ("undo: Delta switched on", get ("delta"), 1.0f, 0.0f);
+        clickButton ("Undo");
+        check ("undo: Undo right after the click switches Delta off again", get ("delta"), 0.0f, 0.0f);
+        check ("undo: ... and leaves the earlier threshold drag alone", get ("thresh"), -70.0f, 0.6f);
+        clickButton ("Redo");
+        check ("undo: Redo switches Delta on again", get ("delta"), 1.0f, 0.0f);
+        clickButton ("Undo");
+        settle();
+        {
+            const auto p0 = v->testNodePos (0);
+            userDrag (p0, { v->testXForFreq (2400.0f * std::sqrt (2.0f)), p0.y });
+            check ("undo: low cut dragged to 2.4 kHz", get ("n0_freq"), 2400.0f, 40.0f);
+            clickButton ("Undo");
+            check ("undo: one Undo restores the low cut", get ("n0_freq"), 1200.0f, 1.0f);
+            check ("undo: ... and keeps the earlier threshold drag", get ("thresh"), -70.0f, 0.6f);
+            clickButton ("Undo");
+            check ("undo: second Undo restores the threshold", get ("thresh"), -90.0f, 0.2f);
+        }
+
+        // values the host moves (automation) are not undo steps
+        {
+            settle();
+            proc->undoManager.clearUndoHistory();
+            auto* d = proc->apvts.getParameter ("depth");
+            for (float x : { 0.2f, 0.5f, 0.35f })
+                d->setValueNotifyingHost (x);
+            MessageManager::getInstance()->runDispatchLoopUntil (700);
+            expect ("undo: a value moved by the host is not an undo step", ! proc->undoManager.canUndo());
+            proc->presets.load (0);
+            settle();
+        }
+
+        //----------------------------------------------------------------------
+        // the mouse wheel on a node: its own undo step, sideways scroll ignored, small events move little
+        say ("wheel:");
+        {
+            userDrag ({ cx, v->testYForDb (-90.0f) }, { cx, v->testYForDb (-70.0f) });
+            settle();
+            const float w0 = get ("n0_width");
+            userWheel (v, v->testNodePos (0), 0.0f, 0.25f);
+            check ("wheel: one notch narrows the node by 1/1.15", get ("n0_width"), w0 / 1.15f, 0.005f);
+            userWheel (v, v->testNodePos (0), 0.0f, 0.25f);
+            check ("wheel: a second notch narrows it again", get ("n0_width"), w0 / (1.15f * 1.15f), 0.005f);
+            settle();
+            clickButton ("Undo");
+            check ("wheel: Undo restores the width (both notches are one step)", get ("n0_width"), w0, 0.001f);
+            check ("wheel: ... and keeps the earlier threshold drag", get ("thresh"), -70.0f, 0.6f);
+
+            userWheel (v, v->testNodePos (0), 0.3f, 0.0f);
+            check ("wheel: a sideways scroll leaves the width alone", get ("n0_width"), w0, 0.0001f);
+            for (int k = 0; k < 30; ++k)
+                userWheel (v, v->testNodePos (0), 0.0f, 0.01f, true);   // a trackpad swipe: many small events
+            const float after = get ("n0_width");
+            expect ("wheel: 30 small trackpad events move about one notch, not to the limit (" + String (after, 3) + ")",
+                    after < w0 / std::pow (1.15f, 0.8f) && after > w0 / std::pow (1.15f, 1.7f));
+            for (int k = 0; k < 30; ++k)
+                userWheel (v, v->testNodePos (0), 0.0f, 0.05f, true, true);
+            check ("wheel: the momentum after a trackpad swipe leaves the width alone", get ("n0_width"), after, 0.0001f);
+  #if JUCE_MAC
+            // a mouse wheel on macOS comes without precise deltas, in its own small unit: one event is one notch
+            userWheel (v, v->testNodePos (0), 0.0f, 10.0f / 256.0f);
+            check ("wheel: a macOS mouse-wheel notch narrows by 1/1.15", get ("n0_width"), after / 1.15f, 0.005f);
+  #else
+            // a Windows touchpad or high-resolution wheel sends parts of a notch (here 10 of its 120 units each)
+            for (int k = 0; k < 12; ++k)
+                userWheel (v, v->testNodePos (0), 0.0f, 0.5f * 10.0f / 256.0f);
+            check ("wheel: twelve twelfths of a notch narrow by 1/1.15", get ("n0_width"), after / 1.15f, 0.005f);
+  #endif
+            proc->presets.load (0);
+            settle();
+
+            userDrag ({ cx, v->testYForDb (-90.0f) }, { cx, v->testYForDb (-70.0f) });
+            settle();
+            if (auto* depthSlider = knobSlider (0))
+            {
+                userWheel (depthSlider, { 10.0f, 10.0f }, 0.0f, 0.2f);
+                expect ("wheel: the wheel on a knob raises Depth", get ("depth") > 6.0f);
+                settle();
+                clickButton ("Undo");
+                check ("wheel: Undo restores Depth", get ("depth"), 6.0f, 0.001f);
+                check ("wheel: ... and keeps the threshold", get ("thresh"), -70.0f, 0.6f);
+            }
+            else
+            {
+                expect ("wheel: Depth knob found", false);
+            }
+            proc->presets.load (0);
+            settle();
+        }
+
+        //----------------------------------------------------------------------
+        // typing into a value box
+        say ("value boxes:");
+        {
+            auto type = [&] (int knob, const String& text)
+            {
+                if (auto* box = knobBox (knob))
+                {
+                    box->showEditor();
+                    if (auto* te = box->getCurrentTextEditor())
+                        te->setText (text, false);
+                    box->hideEditor (false);
+                }
+            };
+            type (5, "");
+            check ("value box: an empty Threshold box changes nothing", get ("thresh"), -90.0f, 0.01f);
+            type (5, "70");
+            check ("value box: Threshold 70 means -70 dB", get ("thresh"), -70.0f, 0.01f);
+            type (0, "3,5");
+            check ("value box: Depth 3,5 is 3.5 dB", get ("depth"), 3.5f, 0.01f);
+            type (4, "abc");
+            check ("value box: letters in Release change nothing", get ("release"), 80.0f, 0.01f);
+            type (0, String::fromUTF8 (u8"１２"));
+            check ("value box: full-width digits are read (Depth 12)", get ("depth"), 12.0f, 0.01f);
+            if (auto* box = knobBox (0))
+                expect ("value box: the box shows the value afterwards (" + box->getText() + ")", box->getText() == "12.0 dB");
+            clickButton ("Undo");
+            check ("value box: Undo takes back the last typed value only", get ("depth"), 3.5f, 0.01f);
+
+            // a value that moves while its box is being typed into does not close the box
+            if (auto* box = knobBox (0))
+            {
+                box->showEditor();
+                setP ("depth", 7.0f);
+                settle();
+                expect ("value box: stays open while the value moves", box->isBeingEdited());
+                box->hideEditor (true);
+            }
+            proc->presets.load (0);
+            settle();
+        }
+
+        //----------------------------------------------------------------------
+        // A/B switches the settings, not the monitoring switches, and keeps the undo history
+        say ("A/B:");
+        {
+            proc->selectSlot (0);
+            setP ("depth", 6.0f);
+            userDrag ({ cx, v->testYForDb (-90.0f) }, { cx, v->testYForDb (-70.0f) });   // something to undo
+            settle();
+            expect ("A/B: there is something to undo before the switch", proc->undoManager.canUndo());
+            proc->selectSlot (1);
+            expect ("A/B: the undo history survives the first switch", proc->undoManager.canUndo());
+            setP ("depth", 12.0f);
+            setP ("bypass", 1.0f);
+            setP ("delta", 1.0f);
+            setP ("autogain", 1.0f);
+            settle();
+            proc->selectSlot (0);
+            expect ("A/B: the undo history survives switching back", proc->undoManager.canUndo());
+            check ("A/B: A has its own depth", get ("depth"), 6.0f, 0.01f);
+            check ("A/B: Bypass stays on across the switch", get ("bypass"), 1.0f, 0.0f);
+            check ("A/B: Delta stays on across the switch", get ("delta"), 1.0f, 0.0f);
+            check ("A/B: Auto Gain stays on across the switch", get ("autogain"), 1.0f, 0.0f);
+            setP ("bypass", 0.0f);
+            setP ("delta", 0.0f);
+            setP ("autogain", 0.0f);
+            settle();
+            proc->selectSlot (1);
+            check ("A/B: B still has depth 12", get ("depth"), 12.0f, 0.01f);
+            check ("A/B: Bypass stays off going back", get ("bypass"), 0.0f, 0.0f);
+            proc->undoManager.undo();
+            check ("A/B: Undo takes the switch back (slot A again)", (float) proc->getActiveSlot(), 0.0f, 0.0f);
+            check ("A/B: ... with A's depth", get ("depth"), 6.0f, 0.01f);
+            proc->undoManager.redo();
+            check ("A/B: Redo goes to B again", get ("depth"), 12.0f, 0.01f);
+            proc->selectSlot (0);
+            proc->presets.load (0);
+            proc->copyActiveToOther();   // both slots back to the defaults
+            settle();
+        }
+
+        //----------------------------------------------------------------------
+        // closing the window in the middle of a drag must not leave a parameter gesture open
+        say ("close mid-drag:");
+        {
+            GestureCounter gc;
+            proc->addListener (&gc);
+            const auto p0 = v->testNodePos (0);
+            v->mouseDown (evOn (v, p0, p0, 1, false));
+            v->mouseDrag (evOn (v, p0 + Point<float> (20.0f, 0.0f), p0, 1, true));
+            expect ("close mid-drag: the node drag opened gestures", gc.begins > 0 && gc.ends < gc.begins);
+            ed.reset();
+            check ("close mid-drag: node gestures all ended", (float) gc.ends, (float) gc.begins, 0.0f);
+
+            ed.reset (proc->createEditor());
+            ed->setSize (1120, 680);
+            v = findView();
+            const float cx2 = v->testPlot().getCentreX();
+            const Point<float> t0 { cx2, v->testYForDb (get ("thresh")) };
+            gc.begins = gc.ends = 0;
+            v->mouseDown (evOn (v, t0, t0, 1, false));
+            expect ("close mid-drag: the threshold drag opened a gesture", gc.begins == 1);
+            ed.reset();
+            check ("close mid-drag: threshold gesture ended", (float) gc.ends, (float) gc.begins, 0.0f);
+
+            ed.reset (proc->createEditor());
+            ed->setSize (1120, 680);
+            findKnobs();
+            gc.begins = gc.ends = 0;
+            if (auto* sl = knobSlider (0))
+            {
+                const Point<float> c0 = sl->getLocalBounds().getCentre().toFloat();
+                sl->mouseDown (evOn (sl, c0, c0, 1, false));
+                sl->mouseDrag (evOn (sl, c0 + Point<float> (0.0f, -12.0f), c0, 1, true));
+            }
+            expect ("close mid-drag: the knob drag opened a gesture", gc.begins > 0);
+            ed.reset();
+            check ("close mid-drag: knob gesture ended", (float) gc.ends, (float) gc.begins, 0.0f);
+
+            // switching the curve tab in the middle of a node drag
+            ed.reset (proc->createEditor());
+            ed->setSize (1120, 680);
+            v = findView();
+            gc.begins = gc.ends = 0;
+            const auto p1 = v->testNodePos (0);
+            v->mouseDown (evOn (v, p1, p1, 1, false));
+            v->setCurve (SpectrumView::Curve::Sens);
+            v->mouseUp (evOn (v, p1, p1, 1, false));
+            check ("curve tab switched mid-drag: gestures ended", (float) gc.ends, (float) gc.begins, 0.0f);
+            v->setCurve (SpectrumView::Curve::Amount);
+            proc->removeListener (&gc);
+
+            proc->presets.load (0);
+            reopen();
+        }
+
+        //----------------------------------------------------------------------
+        // processor.reset() (Audio Unit Reset, VST3 setProcessing (false)) clears the delay lines and the analysis
+        say ("reset:");
+        {
+            setP ("autogain", 1.0f);
+            proc->prepareToPlay (sr, block);
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            for (int pos = 0; pos + block <= jmin (len, 64 * block); pos += block)
+            {
+                for (int c = 0; c < nCh; ++c)
+                    buf.copyFrom (c, 0, in, c, pos, block);
+                proc->processBlock (buf, midi);
+            }
+            proc->reset();
+            float peak = 0.0f;
+            for (int k = 0; k < 8; ++k)
+            {
+                buf.clear();
+                proc->processBlock (buf, midi);
+                peak = jmax (peak, buf.getMagnitude (0, block));
+            }
+            check ("reset: silence in gives silence out after reset() (peak)", peak, 0.0f, 0.0f);
+
+            // ... and what follows is what a freshly prepared instance gives
+            TamerAudioProcessor fresh;
+            fresh.setPlayConfigDetails (nCh, nCh, sr, block);
+            setN (fresh, "autogain", 1.0f);
+            fresh.prepareToPlay (sr, block);
+            proc->reset();
+            AudioBuffer<float> b2 (nCh, block);
+            float worst = 0.0f;
+            for (int pos = 0; pos + block <= jmin (len, 40 * block); pos += block)
+            {
+                for (int c = 0; c < nCh; ++c)
+                {
+                    buf.copyFrom (c, 0, in, c, pos, block);
+                    b2.copyFrom (c, 0, in, c, pos, block);
+                }
+                proc->processBlock (buf, midi);
+                fresh.processBlock (b2, midi);
+                for (int c = 0; c < nCh; ++c)
+                    for (int i = 0; i < block; ++i)
+                        worst = jmax (worst, std::abs (buf.getSample (c, i) - b2.getSample (c, i)));
+            }
+            check ("reset: the render after reset() equals a fresh instance (max difference)", worst, 0.0f, 0.0f);
+            setP ("autogain", 0.0f);
+            settle();
+
+            // JUCE's Audio Unit wrapper calls reset() while audio runs, right after the host switched Bypass on
+            // through the bypass property (it sets the Bypass parameter first). That has to sound exactly like
+            // Bypass switched by its parameter alone: the 20 ms fade, no gap of one latency.
+            {
+                TamerAudioProcessor a, b;
+                for (auto* pr : { &a, &b })
+                {
+                    pr->setPlayConfigDetails (nCh, nCh, sr, block);
+                    setN (*pr, "depth", 9.0f);
+                    pr->prepareToPlay (sr, block);
+                }
+                AudioBuffer<float> ba (nCh, block), bb (nCh, block);
+                float diff = 0.0f, loudest = 0.0f;
+                const int switchAt = 64;   // 0.74 s into the test signal (44.1 kHz): the latency after it has sound
+                for (int k = 0; k < 130; ++k)
+                {
+                    const int pos = (k * block) % jmax (1, len - block);
+                    for (int c = 0; c < nCh; ++c)
+                    {
+                        ba.copyFrom (c, 0, in, c, pos, block);
+                        bb.copyFrom (c, 0, in, c, pos, block);
+                    }
+                    if (k == switchAt)
+                    {
+                        a.apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+                        a.reset();
+                        b.apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+                    }
+                    a.processBlock (ba, midi);
+                    b.processBlock (bb, midi);
+                    for (int c = 0; c < nCh; ++c)
+                        for (int i = 0; i < block; ++i)
+                            diff = jmax (diff, std::abs (ba.getSample (c, i) - bb.getSample (c, i)));
+                    if (k >= switchAt && k < switchAt + 8)
+                        loudest = jmax (loudest, bb.getMagnitude (0, block));
+                }
+                expect ("reset: there is sound in the latency after the Bypass switch (peak " + String (loudest, 3) + ")",
+                        loudest > 0.01f);
+                check ("reset: Bypass on + reset() right after (Audio Unit) = Bypass on alone (max difference)", diff, 0.0f, 0.0f);
+
+                // once Bypass is on and its fade is over, a reset clears everything again
+                a.reset();
+                float tail = 0.0f;
+                for (int k = 0; k < 8; ++k)
+                {
+                    ba.clear();
+                    a.processBlock (ba, midi);
+                    tail = jmax (tail, ba.getMagnitude (0, block));
+                }
+                check ("reset: with Bypass settled, reset() still clears (peak with silence in)", tail, 0.0f, 0.0f);
+            }
+        }
+
+        //----------------------------------------------------------------------
+        // a NaN / Inf at the input must not stay in the plug-in
+        say ("bad input samples:");
+        {
+            proc->prepareToPlay (sr, block);
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            int bad = 0, badNow = 0;
+            float lastPeak = 0.0f;
+            for (int k = 0; k < 40; ++k)
+            {
+                const int pos = (k * block) % jmax (1, len - block);
+                for (int c = 0; c < nCh; ++c)
+                    buf.copyFrom (c, 0, in, c, pos, block);
+                if (k == 2)
+                {
+                    buf.setSample (0, 10, std::numeric_limits<float>::quiet_NaN());
+                    buf.setSample (nCh - 1, 20, std::numeric_limits<float>::infinity());
+                    buf.setSample (0, 30, 1.0e25f);
+                }
+                proc->processBlock (buf, midi);
+                for (int c = 0; c < nCh; ++c)
+                    for (int i = 0; i < block; ++i)
+                        if (isBad (buf.getSample (c, i)))
+                            ++(k >= 12 ? bad : badNow);   // k >= 12: well past the window that held the bad samples
+                if (k >= 12)
+                    lastPeak = buf.getMagnitude (0, block);
+            }
+            check ("bad samples: none come out while they pass through", (float) badNow, 0.0f, 0.0f);
+            check ("bad samples: output is finite afterwards (bad samples)", (float) bad, 0.0f, 0.0f);
+            expect ("bad samples: ... and audio still passes", lastPeak > 0.001f && lastPeak < 4.0f);
+            proc->prepareToPlay (sr, block);
+        }
+
+        // audio arriving before prepareToPlay, and empty blocks
+        {
+            TamerAudioProcessor fresh;
+            fresh.setPlayConfigDetails (nCh, nCh, sr, block);
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            const int from = (int) jmin<int64> (len - block, (int64) sr);   // somewhere with sound
+            for (int c = 0; c < nCh; ++c)
+                buf.copyFrom (c, 0, in, c, from, block);
+            fresh.processBlock (buf, midi);
+            float diff = 0.0f;
+            for (int c = 0; c < nCh; ++c)
+                for (int i = 0; i < block; ++i)
+                    diff = jmax (diff, std::abs (buf.getSample (c, i) - in.getSample (c, from + i)));
+            check ("unprepared: processBlock before prepareToPlay passes the audio through (max difference)", diff, 0.0f, 0.0f);
+            expect ("unprepared: ... and that audio is not silence", buf.getMagnitude (0, 0, block) > 1.0e-4f);
+            fresh.prepareToPlay (sr, block);
+            AudioBuffer<float> empty (nCh, 0);
+            fresh.processBlock (empty, midi);
+            expect ("empty block: a 0-sample block returns", true);
+        }
+
+        //----------------------------------------------------------------------
+        // Link lowered again after a while at 100 %: the per-channel detection does not come back with the
+        // reduction it had the last time it ran
+        if (nCh == 2)
+        {
+            say ("link:");
+            TamerAudioProcessor lp;
+            lp.setPlayConfigDetails (2, 2, sr, block);
+            setN (lp, "link", 30.0f);
+            setN (lp, "depth", 12.0f);
+            lp.prepareToPlay (sr, block);
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer midi;
+            tamer::DisplayFrame f;
+            auto maxRed = [&]
+            {
+                while (lp.engine.fetchDisplay (f)) {}
+                float m = 0.0f;
+                for (int i = 0; i < f.G; ++i)
+                    m = jmax (m, f.redDb[i]);
+                return m;
+            };
+            for (int pos = 0; pos + block <= jmin (len, (int) sr); pos += block)
+            {
+                for (int c = 0; c < 2; ++c)
+                    buf.copyFrom (c, 0, in, c, pos, block);
+                lp.processBlock (buf, midi);
+            }
+            const float during = maxRed();
+            expect ("link: the test signal is being cut at Link 30 % (" + String (during, 2) + " dB)", during > 0.5f);
+            setN (lp, "link", 100.0f);
+            for (int k = 0; k < (int) (2.0 * sr / block); ++k)   // two seconds of silence: every cut has released
+            {
+                buf.clear();
+                lp.processBlock (buf, midi);
+            }
+            check ("link: nothing is cut after two seconds of silence", maxRed(), 0.0f, 0.01f);
+            setN (lp, "link", 30.0f);
+            for (int k = 0; k < 2; ++k)
+            {
+                buf.clear();
+                lp.processBlock (buf, midi);
+            }
+            check ("link: back at 30 % on silence, still nothing is cut (max reduction dB)", maxRed(), 0.0f, 0.01f);
+        }
+
+        //----------------------------------------------------------------------
+        // session state: what is saved comes back, including the curve tab; older states load with defaults
+        say ("state:");
+        {
+            proc->uiCurveMode = 1;
+            setP ("depth", 9.5f);
+            MemoryBlock mb;
+            proc->getStateInformation (mb);
+            {
+                TamerAudioProcessor other;
+                other.setStateInformation (mb.getData(), (int) mb.getSize());
+                check ("state: depth round trip", getN (other, "depth"), 9.5f, 0.01f);
+                check ("state: the curve tab being edited is saved", (float) other.uiCurveMode, 1.0f, 0.0f);
+            }
+            proc->uiCurveMode = 0;
+
+            // a state from before the sensitivity curve and the sidechain existed (1.0 - 1.2), with its B slot,
+            // loaded into an instance that has those switched on
+            auto xml = StateAccess::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+            expect ("state: readable", xml != nullptr);
+            if (xml != nullptr)
+            {
+                auto* st = xml->getChildByName ("TAMER");
+                expect ("state: settings found", st != nullptr);
+                if (st != nullptr)
+                {
+                    for (auto* e = st->getFirstChildElement(); e != nullptr;)
+                    {
+                        auto* next = e->getNextElement();
+                        const auto id = e->getStringAttribute ("id");
+                        if (id == "sc" || id == "sclisten" || id == "target" || (id.startsWith ("s") && id.containsChar ('_')))
+                            st->removeChildElement (e, true);
+                        e = next;
+                    }
+                    while (auto* existing = xml->getChildByName ("AB1"))
+                        xml->removeChildElement (existing, true);
+                    auto* holder = xml->createNewChildElement ("AB1");
+                    auto* slot = new XmlElement (*st);
+                    for (auto* e : slot->getChildIterator())
+                        if (e->getStringAttribute ("id") == "depth")
+                            e->setAttribute ("value", 4.0);
+                    holder->addChildElement (slot);
+                    say ("    older state: " + String (st->getNumChildElements()) + " parameters");
+                }
+                MemoryBlock old;
+                StateAccess::copyXmlToBinary (*xml, old);
+                TamerAudioProcessor target;
+                setN (target, "s0_on", 1.0f);
+                setN (target, "s0_amt", 80.0f);
+                setN (target, "sc", 1.0f);
+                target.setStateInformation (old.getData(), (int) old.getSize());
+                check ("state: older state leaves no sensitivity node switched on", getN (target, "s0_on"), 0.0f, 0.0f);
+                check ("state: ... and its amount back at the default", getN (target, "s0_amt"), 30.0f, 0.01f);
+                check ("state: ... and the sidechain off", getN (target, "sc"), 0.0f, 0.0f);
+                check ("state: older state still sets what it has", getN (target, "depth"), 9.5f, 0.01f);
+                setN (target, "s1_on", 1.0f);
+                setN (target, "sc", 1.0f);
+                target.selectSlot (1);
+                check ("state: the older B slot has its own depth", getN (target, "depth"), 4.0f, 0.01f);
+                check ("state: ... and no sensitivity node from slot A", getN (target, "s1_on"), 0.0f, 0.0f);
+                check ("state: ... while the sidechain switch stays as it is", getN (target, "sc"), 1.0f, 0.0f);
+            }
+
+            // unreadable numbers in a state or a preset file do not become NaN parameters
+            {
+                auto x2 = StateAccess::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+                if (auto* st = x2 != nullptr ? x2->getChildByName ("TAMER") : nullptr)
+                    for (auto* e : st->getChildIterator())
+                        if (e->getStringAttribute ("id") == "output")
+                            e->setAttribute ("value", "nan");
+                MemoryBlock nb;
+                if (x2 != nullptr)
+                    StateAccess::copyXmlToBinary (*x2, nb);
+                TamerAudioProcessor target;
+                target.setStateInformation (nb.getData(), (int) nb.getSize());
+                expect ("state: value=\"nan\" does not make Output NaN", ! isBad (getN (target, "output")));
+
+                const auto dir = tamer::PresetManager::getUserDirectory();
+                dir.createDirectory();
+                dir.getChildFile ("__nan__.xml").replaceWithText ("<TAMER><PARAM id=\"output\" value=\"nan\"/><PARAM id=\"depth\" value=\"8\"/></TAMER>");
+                proc->presets.refresh();
+                proc->presets.load (proc->presets.getNames().indexOf ("__nan__"));
+                expect ("preset: value=\"nan\" does not make Output NaN", ! isBad (get ("output")));
+                check ("preset: ... and the rest of that preset is loaded", get ("depth"), 8.0f, 0.01f);
+                dir.getChildFile ("__nan__.xml").deleteFile();
+                proc->presets.refresh();
+            }
+            proc->presets.load (0);
+            settle();
+        }
+
+        //----------------------------------------------------------------------
+        // presets: the list keeps pointing at the current preset, a preset can be picked again
+        say ("presets:");
+        {
+            ComboBox* presetBox = nullptr;
+            for (auto* c : ed->getChildren())
+                if (auto* cb = dynamic_cast<ComboBox*> (c); cb != nullptr && cb->getNumItems() >= 7)
+                    presetBox = cb;
+            expect ("preset: preset box found", presetBox != nullptr);
+
+            // a user preset named like a factory preset is still the user preset
+            setP ("depth", 13.0f);
+            const auto factoryName = proc->presets.getNames()[1];
+            expect ("preset: saved under a factory name", proc->presets.saveUser (factoryName));
+            expect ("preset: ... is selected as the user preset", proc->presets.getCurrentIndex() >= proc->presets.getNumFactory());
+            const int idx = proc->presets.getCurrentIndex();
+            {
+                // saved with the session and opened again: still the user preset, not the factory one of that name
+                MemoryBlock mb;
+                proc->getStateInformation (mb);
+                TamerAudioProcessor other;
+                other.setStateInformation (mb.getData(), (int) mb.getSize());
+                expect ("preset: ... and still after the session is saved and opened again",
+                        other.presets.getCurrentIndex() == idx && other.presets.getCurrentName() == factoryName);
+            }
+            proc->presets.load (0);
+            proc->presets.load (idx);
+            check ("preset: ... and loads the user values", get ("depth"), 13.0f, 0.01f);
+            tamer::PresetManager::getUserDirectory().getChildFile (factoryName + ".xml").deleteFile();
+            proc->presets.refresh();
+            proc->presets.load (0);
+
+            // another instance saves a preset that sorts in front of this one's
+            {
+                TamerAudioProcessor other;
+                setP ("depth", 7.5f);
+                proc->presets.saveUser ("__bbb__");
+                other.presets.saveUser ("__aaa__");
+                proc->presets.refresh();
+                expect ("preset: still on its own preset after another instance saved one",
+                        proc->presets.getCurrentIndex() >= 0
+                            && proc->presets.getNames()[proc->presets.getCurrentIndex()] == "__bbb__");
+                // the file of a preset disappears: picking it leaves everything as it is
+                const int bi = proc->presets.getNames().indexOf ("__bbb__");
+                tamer::PresetManager::getUserDirectory().getChildFile ("__bbb__.xml").deleteFile();
+                proc->presets.load (0);
+                proc->presets.load (bi);
+                expect ("preset: a preset whose file is gone does not become the current one",
+                        proc->presets.getCurrentName() != "__bbb__");
+                tamer::PresetManager::getUserDirectory().getChildFile ("__aaa__.xml").deleteFile();
+                proc->presets.refresh();
+                proc->presets.load (0);
+            }
+
+            // saving under a name that exists asks once more before it overwrites
+            {
+                setP ("depth", 4.5f);
+                proc->presets.saveUser ("__dup__");
+                setP ("depth", 15.0f);
+                clickButton ("Save");
+                SaveOverlay* overlay = nullptr;
+                for (auto* c : ed->getChildren())
+                    if (auto* o = dynamic_cast<SaveOverlay*> (c))
+                        overlay = o;
+                expect ("preset: Save opens the name dialog", overlay != nullptr);
+                // what the user does in the dialog: type the name, press its Save button
+                auto typeAndSave = [] (SaveOverlay& o, const String& name)
+                {
+                    for (auto* c : o.getChildren())
+                        if (auto* te = dynamic_cast<TextEditor*> (c))
+                            te->setText (name, false);
+                    for (auto* c : o.getChildren())
+                        if (auto* b = dynamic_cast<TextButton*> (c); b != nullptr && b->getButtonText() == String::fromUTF8 (u8"저장"))
+                            if (b->onClick != nullptr)
+                                b->onClick();
+                };
+                if (overlay != nullptr)
+                {
+                    typeAndSave (*overlay, "__dup__");
+                    proc->presets.load (0);
+                    proc->presets.load (proc->presets.getNames().indexOf ("__dup__"));
+                    check ("preset: the first Save on an existing name does not overwrite it", get ("depth"), 4.5f, 0.01f);
+                    StringArray cramped;
+                    findCrampedText (*overlay, ed->getLookAndFeel(), cramped);
+                    for (auto& c : cramped)
+                        say ("    cramped: " + c);
+                    check ("preset: the overwrite question fits its box (cramped texts)", (float) cramped.size(), 0.0f, 0.0f);
+                    savePng (*ed, File (prefix + "_overwrite.png"));
+                    setP ("depth", 15.0f);
+                    typeAndSave (*overlay, "__dup__");
+                    settle();
+                    proc->presets.load (0);
+                    proc->presets.load (proc->presets.getNames().indexOf ("__dup__"));
+                    check ("preset: the second Save overwrites it", get ("depth"), 15.0f, 0.01f);
+                }
+                tamer::PresetManager::getUserDirectory().getChildFile ("__dup__.xml").deleteFile();
+                proc->presets.refresh();
+                proc->presets.load (0);
+            }
+
+            // loading a preset is one undo step; afterwards the box shows that the settings are no longer the preset's
+            settle();
+            proc->presets.load (2);
+            check ("preset: preset 3 sets depth 9", get ("depth"), 9.0f, 0.01f);
+            if (presetBox != nullptr)
+            {
+                expect ("preset: the box shows preset 3", pumpUntil ([&] { return presetBox->getSelectedId() == 3; }));
+                proc->undoManager.undo();
+                check ("preset: one Undo takes the whole preset back", get ("depth"), 6.0f, 0.01f);
+                check ("preset: ... sensitivity too", get ("sens"), 50.0f, 0.01f);
+                expect ("preset: the box marks the settings as changed",
+                        pumpUntil ([&] { return presetBox->getText().endsWith ("*"); }));
+                presetBox->setSelectedId (3, sendNotificationSync);
+                check ("preset: picking the same preset again loads it", get ("depth"), 9.0f, 0.01f);
+                expect ("preset: ... and the mark is gone", pumpUntil ([&] { return ! presetBox->getText().endsWith ("*"); }));
+                setP ("depth", 5.0f);
+                expect ("preset: a changed knob marks it again", pumpUntil ([&] { return presetBox->getText().endsWith ("*"); }));
+                presetBox->setSelectedId (3, sendNotificationSync);
+                check ("preset: ... and picking it again restores depth 9", get ("depth"), 9.0f, 0.01f);
+            }
+            proc->presets.load (0);
+            settle();
+        }
+
+        //----------------------------------------------------------------------
+        // window: nothing squashed or cut at the smallest size, the title is there, tooltips can show,
+        // a value box typed into after switching to Dark is readable
+        say ("window:");
+        {
+            auto titleDrawn = [&]
+            {
+                auto* copy = findButton ("Copy");
+                auto* delta = findButton ("Delta");
+                if (copy == nullptr || delta == nullptr)
+                    return false;
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                const auto want = tamer::pal().title;
+                int hits = 0;
+                for (int x = copy->getRight() + 4; x < delta->getX() - 4; ++x)
+                    for (int y = 6; y < 34; ++y)
+                    {
+                        const auto c = img.getPixelAt (x, y);
+                        if (std::abs ((int) c.getRed() - (int) want.getRed()) < 24 && std::abs ((int) c.getGreen() - (int) want.getGreen()) < 24
+                            && std::abs ((int) c.getBlue() - (int) want.getBlue()) < 24)
+                            ++hits;
+                    }
+                return hits > 60;
+            };
+            auto crampedAt = [&] (int w, int h, const String& tag)
+            {
+                ed->setSize (w, h);
+                settle();
+                StringArray cramped;
+                tightness.seen.clear();
+                findCrampedText (*ed, ed->getLookAndFeel(), cramped);
+                for (auto& c : cramped)
+                    say ("    cramped: " + c);
+                std::sort (tightness.seen.begin(), tightness.seen.end(), [] (const auto& a, const auto& b) { return a.first > b.first; });
+                String tight;
+                for (size_t i = 0; i < jmin ((size_t) 6, tightness.seen.size()); ++i)
+                    tight << "  \"" << tightness.seen[i].second << "\" " << tightness.seen[i].first << " %";
+                say ("    tightest texts (share of their room):" + tight);
+                check ("text: every label, button and box fits at " + String (w) + " x " + String (h) + tag + " (cramped texts)",
+                       (float) cramped.size(), 0.0f, 0.0f);
+            };
+            crampedAt (900, 560, "");
+            expect ("title: TAMER is drawn at 900 x 560", titleDrawn());
+            savePng (*ed, File (prefix + "_min_140.png"));
+            crampedAt (1120, 680, "");
+            expect ("title: TAMER is drawn at 1120 x 680", titleDrawn());
+            String hintText;
+            for (auto* c : ed->getChildren())
+                if (auto* l = dynamic_cast<Label*> (c); l != nullptr && l->getText().contains (String::fromUTF8 (u8"대역 듣기")))
+                    hintText = l->getText();
+#ifndef TAMER_OLD_SOURCES
+  #if JUCE_MAC
+            const String key = "Option+";   // what the key is called on a Mac keyboard
+  #else
+            const String key = "Alt+";
+  #endif
+            expect ("hint: shown at 1120 x 680 and names the key for Band Listen (" + hintText + ")", hintText.contains (key));
+#endif
+            crampedAt (1500, 860, "");
+            ed->setSize (1120, 680);
+
+            bool hasTooltips = false;
+            for (auto* c : ed->getChildren())
+                hasTooltips = hasTooltips || dynamic_cast<TooltipWindow*> (c) != nullptr;
+            expect ("tooltips: the editor has a tooltip window", hasTooltips);
+
+            ted->settingsMenuChosen (2);   // Dark, in a window that was opened in Sakura
+            settle();
+            crampedAt (900, 560, " Dark");
+            ed->setSize (1120, 680);
+            settle();
+            if (auto* box = knobBox (0))
+            {
+                box->showEditor();
+                if (auto* te = box->getCurrentTextEditor())
+                {
+                    const float contrast = std::abs (te->findColour (TextEditor::backgroundColourId).getPerceivedBrightness()
+                                                     - te->findColour (TextEditor::textColourId).getPerceivedBrightness());
+                    expect ("theme: value box typed into after Sakura -> Dark is readable (contrast " + String (contrast, 2) + ")",
+                            contrast > 0.4f);
+                }
+                savePng (*ed, File (prefix + "_dark_editing_140.png"));
+                box->hideEditor (true);
+            }
+            ted->settingsMenuChosen (1);
+            settle();
+        }
+
+#ifndef TAMER_OLD_SOURCES
+        //======================================================================
+        // New in 1.4.0
+        //----------------------------------------------------------------------
+        // GR peak hold
+        say ("GR peak hold:");
+        {
+            proc->presets.load (0);
+            setP ("depth", 9.0f);
+            proc->prepareToPlay (sr, block);
+            reopen();   // a new window starts with nothing held
+            paintNow();
+            check ("gr: nothing held before any audio (dB)", v->testGrPeakDb(), 0.0f, 0.0f);
+            expect ("gr: ... and no Max label", v->testGrLabelArea().isEmpty());
+            runAudio (0, len);
+            ted->testTick();   // the display takes the newest frame now (it holds the peaks of all frames since the last look)
+            const float pk = v->testGrPeakDb(), pkHz = v->testGrPeakHz();
+            say ("    held: " + String (pk, 2) + " dB at " + String (pkHz, 0) + " Hz");
+            expect ("gr: a peak is held after the audio, not above Depth", pk > 0.3f && pk <= 9.001f);
+            expect ("gr: ... inside the processed range", pkHz > 850.0f && pkHz < 20200.0f);
+            check ("gr: the held value at its frequency is the maximum", v->testRedMaxAt (pkHz), pk, 0.0001f);
+            bool holdAbove = true;
+            for (float hz : { 1500.0f, 3200.0f, 7000.0f, 12000.0f })
+                holdAbove = holdAbove && v->testRedMaxAt (hz) >= v->testRedAt (hz) - 0.0001f;
+            expect ("gr: the hold line is never below the live curve", holdAbove);
+            {
+                // the readout at the mouse names the cut at that frequency when there is one right now
+                const Point<float> at { v->testXForFreq (pkHz), v->testPlot().getCentreY() + 40.0f };
+                v->mouseMove (evOn (v, at, at, 0, false));
+                paintNow();
+                const bool cutNow = v->testRedAt (pkHz) >= 0.1f;
+                expect ("gr: the mouse readout shows the cut at that frequency when there is one (" + v->testReadoutText() + ")",
+                        v->testReadoutText().contains ("GR -") == cutNow && v->testReadoutText().contains ("Hz"));
+                v->mouseExit (evOn (v, at, at, 0, false));
+            }
+            savePng (*ed, File (prefix + "_gr.png"));   // paints the label
+            expect ("gr: the label reads Max ... dB @ ... (" + v->testGrLabelText() + ")",
+                    v->testGrLabelText().startsWith ("Max -") && v->testGrLabelText().contains (" dB @ ") && ! v->testGrLabelArea().isEmpty());
+            expect ("gr: the label is inside the plot", v->testPlot().contains (v->testGrLabelArea()));
+            MessageManager::getInstance()->runDispatchLoopUntil (500);   // no audio: the live curve falls, the hold stays
+            check ("gr: the hold stays when the audio stops", v->testGrPeakDb(), pk, 0.0f);
+            {
+                const auto c = v->testGrLabelArea().getCentre();
+                const auto d = evOn (v, c, c, 1, false);
+                v->mouseDown (d);
+                v->mouseUp (d);
+                check ("gr: a click on the label resets it", v->testGrPeakDb(), 0.0f, 0.0f);
+                check ("gr: ... and the hold line", v->testRedMaxAt (pkHz), 0.0f, 0.0f);
+                check ("gr: ... without touching the threshold", get ("thresh"), -90.0f, 0.01f);
+            }
+            setP ("bypass", 1.0f);
+            runAudio (0, len);
+            ted->testTick();   // the display takes the newest frame now (it holds the peaks of all frames since the last look)
+            check ("gr: nothing is held while bypassed", v->testGrPeakDb(), 0.0f, 0.0f);
+            setP ("bypass", 0.0f);
+            setP ("depth", 0.0f);
+            proc->prepareToPlay (sr, block);
+            reopen();
+            runAudio (0, len);
+            ted->testTick();   // the display takes the newest frame now (it holds the peaks of all frames since the last look)
+            check ("gr: nothing is held at Depth 0", v->testGrPeakDb(), 0.0f, 0.0f);
+
+            // the peak is collected in the engine, so it does not matter how often the display looks
+            {
+                TamerAudioProcessor a, b;
+                for (auto* pr : { &a, &b })
+                {
+                    pr->setPlayConfigDetails (nCh, nCh, sr, block);
+                    setN (*pr, "depth", 9.0f);
+                    pr->prepareToPlay (sr, block);
+                }
+                AudioBuffer<float> buf (nCh, block);
+                MidiBuffer midi;
+                tamer::DisplayFrame f;
+                std::vector<float> often ((size_t) tamer::kMaxGrid, 0.0f), once ((size_t) tamer::kMaxGrid, 0.0f);
+                for (int pos = 0; pos + block <= len; pos += block)
+                {
+                    for (auto* pr : { &a, &b })
+                    {
+                        for (int c = 0; c < nCh; ++c)
+                            buf.copyFrom (c, 0, in, c, pos, block);
+                        pr->processBlock (buf, midi);
+                    }
+                    if (a.engine.fetchDisplay (f))
+                        for (int i = 0; i < f.G; ++i)
+                            often[(size_t) i] = jmax (often[(size_t) i], f.redPeakDb[i]);
+                }
+                if (b.engine.fetchDisplay (f))
+                    for (int i = 0; i < f.G; ++i)
+                        once[(size_t) i] = f.redPeakDb[i];
+                float diff = 0.0f, top = 0.0f;
+                for (size_t i = 0; i < often.size(); ++i)
+                {
+                    diff = jmax (diff, std::abs (often[i] - once[i]));
+                    top = jmax (top, once[i]);
+                }
+                expect ("gr: the engine collected a peak (" + String (top, 2) + " dB)", top > 0.3f);
+                check ("gr: looking once at the end sees the same peaks as looking after every block", diff, 0.0f, 0.0f);
+            }
+            proc->presets.load (0);
+            proc->prepareToPlay (sr, block);
+            reopen();
+        }
+
+        //----------------------------------------------------------------------
+        // Band Listen
+        say ("Band Listen:");
+        {
+            const int N = proc->engine.getLatencySamples();
+            const int n = (int) sr * 3;
+            AudioBuffer<float> tone (nCh, n);
+            for (int i = 0; i < n; ++i)
+                for (int c = 0; c < nCh; ++c)
+                    tone.setSample (c, i, 0.2f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * i / sr)
+                                              + 0.2f * (float) std::sin (2.0 * MathConstants<double>::pi * 5000.0 * i / sr));
+            // amplitude of one sine in a stretch of signal
+            auto ampAt = [&] (const AudioBuffer<float>& b, int from, int count, double hz)
+            {
+                double re = 0.0, im = 0.0;
+                for (int i = 0; i < count; ++i)
+                {
+                    const double ph = 2.0 * MathConstants<double>::pi * hz * (from + i) / sr;
+                    re += b.getSample (0, from + i) * std::cos (ph);
+                    im += b.getSample (0, from + i) * std::sin (ph);
+                }
+                return 2.0 * std::sqrt (re * re + im * im) / count;
+            };
+            auto render = [&] (TamerAudioProcessor& pr, const AudioBuffer<float>& srcBuf, AudioBuffer<float>& dst,
+                               int from, int to, const std::function<void (int)>& beforeBlock)
+            {
+                AudioBuffer<float> buf (nCh, block);
+                MidiBuffer midi;
+                for (int pos = from; pos + block <= to; pos += block)
+                {
+                    if (beforeBlock != nullptr)
+                        beforeBlock (pos);
+                    for (int c = 0; c < nCh; ++c)
+                        buf.copyFrom (c, 0, srcBuf, c, pos, block);
+                    pr.processBlock (buf, midi);
+                    for (int c = 0; c < nCh; ++c)
+                        dst.copyFrom (c, pos, buf, c, 0, block);
+                }
+            };
+            const int count = (int) sr / 2;                       // 0.5 s = whole cycles of both sines
+            const int measureFrom = (n / block - 1) * block - count;
+
+            // the band is heard, the rest is not
+            {
+                TamerAudioProcessor pr;
+                pr.setPlayConfigDetails (nCh, nCh, sr, block);
+                setN (pr, "depth", 0.0f);
+                pr.prepareToPlay (sr, block);
+                AudioBuffer<float> out (nCh, n);
+                out.clear();
+                render (pr, tone, out, 0, n, [&] (int) { pr.engine.setAudition (5000.0f, 1.0f); });
+                const double a5 = ampAt (out, measureFrom, count, 5000.0), a1 = ampAt (out, measureFrom, count, 1000.0);
+                check ("listen: the 5 kHz tone inside the band comes through (dB)", (float) Decibels::gainToDecibels (a5 / 0.2), 0.0f, 0.5f);
+                expect ("listen: the 1 kHz tone outside is at least 40 dB down (" + String (Decibels::gainToDecibels (a1 / 0.2), 1) + " dB)",
+                        Decibels::gainToDecibels (a1 / 0.2) < -40.0);
+
+                // Bypass still wins
+                setN (pr, "bypass", 1.0f);
+                AudioBuffer<float> byp (nCh, n);
+                byp.clear();
+                render (pr, tone, byp, 0, n, [&] (int) { pr.engine.setAudition (5000.0f, 1.0f); });
+                float worst = 0.0f;
+                for (int i = measureFrom; i < measureFrom + count; ++i)
+                    worst = jmax (worst, std::abs (byp.getSample (0, i) - tone.getSample (0, i - N)));
+                check ("listen: bypassed, the output is the delayed input (max difference)", worst, 0.0f, 1.0e-6f);
+            }
+
+            // letting go leaves nothing behind: afterwards the output is sample for sample that of an instance
+            // that never listened (Auto Gain on, so its estimate would show any difference)
+            {
+                TamerAudioProcessor a, b;
+                for (auto* pr : { &a, &b })
+                {
+                    pr->setPlayConfigDetails (nCh, nCh, sr, block);
+                    setN (*pr, "depth", 12.0f);
+                    setN (*pr, "autogain", 1.0f);
+                    pr->prepareToPlay (sr, block);
+                }
+                const int total = jmin (len, (int) sr * 3) / block * block;
+                AudioBuffer<float> oa (nCh, total), ob (nCh, total);
+                oa.clear();
+                ob.clear();
+                const int listenFrom = total / 4, listenTo = total / 2;
+                render (a, in, oa, 0, total, [&] (int pos)
+                {
+                    if (pos >= listenFrom && pos < listenTo) a.engine.setAudition (3200.0f, 0.5f);
+                    else                                     a.engine.clearAudition();
+                });
+                render (b, in, ob, 0, total, nullptr);
+                float during = 0.0f, after = 0.0f;
+                const int clean = listenTo + N + (int) (0.05 * sr) + 2 * block;   // latency + the 20 ms fade + margin
+                for (int c = 0; c < nCh; ++c)
+                    for (int i = 0; i < total; ++i)
+                    {
+                        const float d = std::abs (oa.getSample (c, i) - ob.getSample (c, i));
+                        if (i >= listenFrom + N && i < listenTo) during = jmax (during, d);
+                        if (i >= clean)                          after = jmax (after, d);
+                    }
+                expect ("listen: while listening the output is something else (" + String (during, 4) + ")", during > 0.01f);
+                check ("listen: after letting go the output equals a never-listened render (max difference)", after, 0.0f, 0.0f);
+                check ("listen: ... and so does the Auto Gain estimate (dB)", a.engine.getAutoGainDb(), b.engine.getAutoGainDb(), 0.0f);
+            }
+
+            // Delta on: the band of what Delta plays (the removed part; at Mix 50 % half of it, as Delta itself)
+            {
+                TamerAudioProcessor a, b;
+                for (auto* pr : { &a, &b })
+                {
+                    pr->setPlayConfigDetails (nCh, nCh, sr, block);
+                    setN (*pr, "depth", 12.0f);
+                    setN (*pr, "delta", 1.0f);
+                    setN (*pr, "mix", 50.0f);
+                    pr->prepareToPlay (sr, block);
+                }
+                const int total = jmin (len, (int) sr * 3) / block * block;
+                AudioBuffer<float> oa (nCh, total), ob (nCh, total);
+                oa.clear();
+                ob.clear();
+                render (a, in, oa, 0, total, [&] (int) { a.engine.setAudition (3200.0f, 2.0f); });
+                render (b, in, ob, 0, total, nullptr);
+                // power in a band, by FFT (Hann, 8192 points, summed over the stretch)
+                auto bandPower = [&] (const AudioBuffer<float>& x, double lo, double hi)
+                {
+                    dsp::FFT fft (13);
+                    const int M = 8192;
+                    std::vector<float> w ((size_t) (2 * M));
+                    double p = 0.0;
+                    for (int from = N + M; from + M <= total; from += M / 2)
+                    {
+                        for (int i = 0; i < M; ++i)
+                            w[(size_t) i] = x.getSample (0, from + i) * (0.5f - 0.5f * (float) std::cos (2.0 * MathConstants<double>::pi * i / M));
+                        std::fill (w.begin() + M, w.end(), 0.0f);
+                        fft.performRealOnlyForwardTransform (w.data(), true);
+                        for (int k = (int) (lo * M / sr); k <= (int) (hi * M / sr); ++k)
+                            p += (double) w[(size_t) (2 * k)] * w[(size_t) (2 * k)] + (double) w[(size_t) (2 * k + 1)] * w[(size_t) (2 * k + 1)];
+                    }
+                    return p;
+                };
+                const double inBandA = bandPower (oa, 3200.0 / 1.3, 3200.0 * 1.3), inBandB = bandPower (ob, 3200.0 / 1.3, 3200.0 * 1.3);
+                const double outA = bandPower (oa, 12000.0, 16000.0), outB = bandPower (ob, 12000.0, 16000.0);
+                expect ("listen + Delta: something is being removed in the band", inBandB > 1.0e-6);
+                check ("listen + Delta: inside the band it is the Delta signal (dB difference)",
+                       (float) (10.0 * std::log10 ((inBandA + 1.0e-20) / (inBandB + 1.0e-20))), 0.0f, 0.5f);
+                expect ("listen + Delta: far outside the band it is at least 40 dB below the Delta signal ("
+                            + String (10.0 * std::log10 ((outA + 1.0e-20) / (outB + 1.0e-20)), 1) + " dB)",
+                        outA < outB * 1.0e-4);
+            }
+
+            // the engine lets go by itself when nobody keeps asking (editor gone, mouse-up lost)
+            {
+                TamerAudioProcessor pr;
+                pr.setPlayConfigDetails (nCh, nCh, sr, block);
+                setN (pr, "depth", 0.0f);
+                pr.prepareToPlay (sr, block);
+                AudioBuffer<float> out (nCh, n);
+                out.clear();
+                pr.engine.setAudition (5000.0f, 1.0f);   // asked once, never again
+                Thread::sleep (450);
+                render (pr, tone, out, 0, n, nullptr);
+                const double a1 = ampAt (out, measureFrom, count, 1000.0);
+                check ("listen: 0.45 s without a keep-alive and the full signal is back (1 kHz, dB)",
+                       (float) Decibels::gainToDecibels (a1 / 0.2), 0.0f, 0.1f);
+            }
+
+            // the mouse: Alt + press listens, dragging moves the band, the wheel sets its width, release stops
+            {
+                const ModifierKeys alt (ModifierKeys::altModifier | ModifierKeys::leftButtonModifier);
+                const Point<float> p0 { v->testXForFreq (3200.0f), v->testPlot().getCentreY() };
+                const float nodesBefore = get ("n2_on") + get ("n3_on") + get ("n4_on") + get ("n5_on");
+                proc->undoManager.clearUndoHistory();
+                const auto d = evOn (v, p0, p0, 1, false, alt);
+                v->mouseDown (d);
+                ted->mouseDown (d);
+                expect ("listen: Alt + press starts listening", v->testAuditioning() && proc->engine.isAuditioning());
+                check ("listen: ... at the frequency under the mouse", v->testAuditionHz(), 3200.0f, 40.0f);
+                check ("listen: ... half an octave wide", v->testAuditionWidth(), 0.5f, 0.0001f);
+                const Point<float> p1 { v->testXForFreq (6000.0f), p0.y };
+                v->mouseDrag (evOn (v, p1, p0, 1, true, alt));
+                check ("listen: dragging moves the band", v->testAuditionHz(), 6000.0f, 80.0f);
+                userWheel (v, p1, 0.0f, -0.25f);
+                check ("listen: wheel down widens the band", v->testAuditionWidth(), 0.5f * 1.15f, 0.001f);
+                runAudio (0, len);
+                settle();
+                savePng (*ed, File (prefix + "_listen.png"));
+                expect ("listen: the readout names the band (" + v->testReadoutText() + ")",
+                        v->testReadoutText().startsWith ("Listen 6") && v->testReadoutText().contains ("oct"));
+                expect ("listen: still listening after audio and timer ticks", proc->engine.isAuditioning());
+                v->mouseUp (evOn (v, p1, p0, 1, true, alt));
+                expect ("listen: release stops listening", ! v->testAuditioning() && ! proc->engine.isAuditioning());
+                check ("listen: no node was added, moved or removed", get ("n2_on") + get ("n3_on") + get ("n4_on") + get ("n5_on"),
+                       nodesBefore, 0.0f);
+                check ("listen: ... and the threshold is where it was", get ("thresh"), -90.0f, 0.01f);
+                expect ("listen: listening left nothing to undo", ! proc->undoManager.canUndo());
+
+                // Alt + press on a node listens too (the node is not dragged)
+                const auto np = v->testNodePos (0);
+                const float f0 = get ("n0_freq");
+                v->mouseDown (evOn (v, np, np, 1, false, alt));
+                v->mouseDrag (evOn (v, np + Point<float> (40.0f, 0.0f), np, 1, true, alt));
+                expect ("listen: Alt + press on a node listens", v->testAuditioning());
+                check ("listen: ... and leaves the node where it is", get ("n0_freq"), f0, 0.001f);
+
+                // the window closes while the button is still down
+                ed.reset();
+                expect ("listen: closing the window stops listening", ! proc->engine.isAuditioning());
+                ed.reset (proc->createEditor());
+                ed->setSize (1120, 680);
+                settle();
+                ted = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
+                v = findView();
+                findKnobs();
+
+                // without Alt a double-click on an empty spot still adds a node
+                const Point<float> q { v->testXForFreq (2000.0f), v->testYForW (1.5f) };
+                v->mouseDoubleClick (evOn (v, q, q, 2, false));
+                check ("listen: without Alt, double-click still adds a node", get ("n2_on"), 1.0f, 0.0f);
+
+                // two quick Alt-presses on a node are two listens, not a double-click that removes the node
+                {
+                    const auto np2 = v->testNodePos (0);
+                    const auto d1 = evOn (v, np2, np2, 1, false, alt);
+                    v->mouseDown (d1);
+                    v->mouseUp (d1);
+                    const auto d2 = evOn (v, np2, np2, 2, false, alt);
+                    v->mouseDown (d2);
+                    v->mouseDoubleClick (d2);
+                    v->mouseUp (d2);
+                    check ("listen: Alt + double-click on a node leaves the node on", get ("n0_on"), 1.0f, 0.0f);
+                    expect ("listen: ... and listening stops on release", ! proc->engine.isAuditioning());
+                }
+                proc->presets.load (0);
+                settle();
+            }
+
+            // every node in use: a double-click says so
+            {
+                for (int i = 2; i < 6; ++i)
+                    setP ("n" + String (i) + "_on", 1.0f);
+                settle();
+                const Point<float> q { v->testXForFreq (300.0f), v->testYForW (1.5f) };
+                v->mouseMove (evOn (v, q, q, 0, false));
+                v->mouseDoubleClick (evOn (v, q, q, 2, false));
+                paintNow();
+                expect ("nodes: a double-click with all six in use says so (" + v->testReadoutText() + ")",
+                        v->testReadoutText().contains ("6"));
+                v->mouseExit (evOn (v, q, q, 0, false));
+                paintNow();
+                expect ("nodes: the note goes away when the mouse leaves", v->testReadoutText().isEmpty());
+                proc->presets.load (0);
+                settle();
+            }
+        }
+
+        //----------------------------------------------------------------------
+        // Process: which channel is cut
+        say ("Process:");
+        {
+            ComboBox* targetBox = nullptr;
+            ComboBox* stereoBox = nullptr;
+            for (auto* c : ed->getChildren())
+                if (auto* cb = dynamic_cast<ComboBox*> (c))
+                {
+                    if (cb->getNumItems() == 3) targetBox = cb;
+                    if (cb->getNumItems() == 2) stereoBox = cb;
+                }
+            expect ("process: Process and Stereo boxes found", targetBox != nullptr && stereoBox != nullptr);
+            if (targetBox != nullptr && stereoBox != nullptr)
+            {
+                expect ("process: Both by default", targetBox->getSelectedId() == 1 && targetBox->getText() == "Both");
+                expect ("process: enabled on a stereo track only", targetBox->isEnabled() == (nCh == 2));
+                expect ("process: L/R names (" + targetBox->getItemText (1) + " / " + targetBox->getItemText (2) + ")",
+                        targetBox->getItemText (1) == "Left" && targetBox->getItemText (2) == "Right");
+                ted->mouseDown (evOn (targetBox, { 4.0f, 4.0f }, { 4.0f, 4.0f }, 1, false));
+                targetBox->setSelectedId (3, sendNotificationSync);
+                check ("process: the box sets the parameter", get ("target"), 2.0f, 0.0f);
+                stereoBox->setSelectedId (2, sendNotificationSync);
+                expect ("process: Mid/Side names after the stereo mode changed",
+                        pumpUntil ([&] { return targetBox->getItemText (1) == "Mid" && targetBox->getItemText (2) == "Side"; }));
+                expect ("process: the box shows Side (" + targetBox->getText() + ")", pumpUntil ([&] { return targetBox->getText() == "Side"; }));
+                runAudio (0, len);
+                settle();
+                savePng (*ed, File (prefix + "_process.png"));
+                proc->undoManager.undo();
+                check ("process: Undo takes the stereo mode back", get ("stmode"), 0.0f, 0.0f);
+                proc->undoManager.undo();
+                check ("process: Undo takes Process back to Both", get ("target"), 0.0f, 0.0f);
+                setP ("target", 1.0f);
+                proc->presets.load (2);
+                check ("process: loading a preset sets Both", get ("target"), 0.0f, 0.0f);
+
+                // session round trip, and A/B slots keep their own
+                setP ("target", 2.0f);
+                MemoryBlock mb;
+                proc->getStateInformation (mb);
+                TamerAudioProcessor other;
+                other.setStateInformation (mb.getData(), (int) mb.getSize());
+                check ("process: saved with the session", getN (other, "target"), 2.0f, 0.0f);
+                proc->selectSlot (1);
+                setP ("target", 1.0f);
+                proc->selectSlot (0);
+                check ("process: slot A keeps its own", get ("target"), 2.0f, 0.0f);
+                proc->selectSlot (1);
+                check ("process: slot B keeps its own", get ("target"), 1.0f, 0.0f);
+                proc->selectSlot (0);
+                proc->presets.load (0);
+                proc->copyActiveToOther();
+                settle();
+            }
+
+            // a mono track: nothing to choose
+            {
+                TamerAudioProcessor mono;
+                mono.setPlayConfigDetails (1, 1, sr, block);
+                mono.prepareToPlay (sr, block);
+                std::unique_ptr<AudioProcessorEditor> me (mono.createEditor());
+                me->setSize (1120, 680);
+                settle();
+                bool found = false, enabled = true;
+                for (auto* c : me->getChildren())
+                    if (auto* cb = dynamic_cast<ComboBox*> (c); cb != nullptr && cb->getNumItems() == 3)
+                    {
+                        found = true;
+                        enabled = cb->isEnabled();
+                    }
+                expect ("process: disabled on a mono track", found && ! enabled);
+            }
+        }
+#endif
     }
 
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");

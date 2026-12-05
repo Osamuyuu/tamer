@@ -37,12 +37,15 @@ void TamerLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::Slider::trackColourId, p.accent);
     setColour (juce::Slider::backgroundColourId, p.knobTrack);
 
+    // value boxes are edited in place (double-click). Set for both themes: a colour set here stays when the
+    // theme is switched while the window is open (white box with white text after Sakura -> Dark otherwise)
+    setColour (juce::Label::textWhenEditingColourId, p.text);
+    setColour (juce::Label::backgroundWhenEditingColourId, p.editorBg);
+    setColour (juce::Label::outlineWhenEditingColourId, p.accent);
+
     if (p.light)
     {
-        // value boxes are edited in place (double-click): keep the editor readable on white
-        setColour (juce::Label::textWhenEditingColourId, p.text);
-        setColour (juce::Label::backgroundWhenEditingColourId, p.editorBg);
-        setColour (juce::Label::outlineWhenEditingColourId, p.accent);
+        // keep the editor readable on white
         setColour (juce::CaretComponent::caretColourId, p.text);
         setColour (juce::TextEditor::highlightColourId, p.accent.withAlpha (0.3f));
         setColour (juce::TextEditor::highlightedTextColourId, p.text);

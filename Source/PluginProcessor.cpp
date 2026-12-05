@@ -1,16 +1,95 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <cmath>
+#include <cstring>
+
 using namespace tamer;
+
+//==============================================================================
+// Undo steps. A step holds parameter values, so undoing it does not depend on when the value tree was
+// last synchronised.
+class TamerAudioProcessor::ParamAction : public juce::UndoableAction
+{
+public:
+    ParamAction (TamerAudioProcessor& p, int index, float beforeValue, float afterValue)
+        : proc (p), paramIndex (index), before (beforeValue), after (afterValue) {}
+
+    bool perform() override
+    {
+        if (done)
+            set (after);
+        done = true;   // the first call records a change that has already been made
+        return true;
+    }
+    bool undo() override { set (before); return true; }
+
+private:
+    void set (float v)
+    {
+        if (auto* p = proc.getParameters()[paramIndex])
+            p->setValueNotifyingHost (v);
+    }
+
+    TamerAudioProcessor& proc;
+    const int paramIndex;
+    const float before, after;
+    bool done = false;
+};
+
+class TamerAudioProcessor::SlotAction : public juce::UndoableAction
+{
+public:
+    SlotAction (TamerAudioProcessor& p, int fromSlot, int toSlot) : proc (p), from (fromSlot), to (toSlot) {}
+    bool perform() override { proc.switchSlot (to); return true; }
+    bool undo() override    { proc.switchSlot (from); return true; }
+
+private:
+    TamerAudioProcessor& proc;
+    const int from, to;
+};
+
+class TamerAudioProcessor::CopyAction : public juce::UndoableAction
+{
+public:
+    explicit CopyAction (TamerAudioProcessor& p) : proc (p), slot (1 - p.abActive) {}
+    bool perform() override
+    {
+        const juce::ScopedLock sl (proc.abLock);
+        previous = proc.abSlot[slot];
+        proc.abSlot[slot] = proc.apvts.copyState();
+        return true;
+    }
+    bool undo() override
+    {
+        const juce::ScopedLock sl (proc.abLock);
+        proc.abSlot[slot] = previous;
+        return true;
+    }
+
+private:
+    TamerAudioProcessor& proc;
+    const int slot;
+    juce::ValueTree previous;
+};
+
+//==============================================================================
 
 TamerAudioProcessor::TamerAudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
-      apvts (*this, &undoManager, "TAMER", createParameterLayout()),
+      apvts (*this, nullptr, "TAMER", createParameterLayout()),
       presets (apvts)
 {
+    gestureDepth.assign ((size_t) getParameters().size(), 0);
+    gestureStart.assign ((size_t) getParameters().size(), 0.0f);
+    addListener (this);
+    // loading a preset sets many parameters: one undo step
+    presets.onBeginLoad = [this] { beginUndoStep(); ++undoBatch; };
+    presets.onEndLoad = [this] { --undoBatch; };
+
     rawDepth   = apvts.getRawParameterValue (pid::depth);
     rawSens    = apvts.getRawParameterValue (pid::sens);
     rawQ       = apvts.getRawParameterValue (pid::q);
@@ -27,6 +106,7 @@ TamerAudioProcessor::TamerAudioProcessor()
     rawAutoGain = apvts.getRawParameterValue (pid::autogain);
     rawSidechain = apvts.getRawParameterValue (pid::sidechain);
     rawScListen = apvts.getRawParameterValue (pid::sclisten);
+    rawTarget = apvts.getRawParameterValue (pid::target);
 
     for (int i = 0; i < kNumNodes; ++i)
     {
@@ -46,6 +126,56 @@ TamerAudioProcessor::TamerAudioProcessor()
     }
 }
 
+TamerAudioProcessor::~TamerAudioProcessor()
+{
+    removeListener (this);
+}
+
+//==============================================================================
+void TamerAudioProcessor::beginUndoStep()
+{
+    undoManager.beginNewTransaction();
+    ++undoSerial;
+}
+
+void TamerAudioProcessor::audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int index)
+{
+    if (! juce::MessageManager::existsAndIsCurrentThread() || ! juce::isPositiveAndBelow (index, (int) gestureDepth.size()))
+        return;
+    if (gestureDepth[(size_t) index]++ > 0)
+        return;
+    gestureStart[(size_t) index] = getParameters()[index]->getValue();
+    if (openGestures++ == 0 && undoBatch == 0 && ! joinUndoStep)
+        beginUndoStep();
+}
+
+void TamerAudioProcessor::audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int index)
+{
+    if (! juce::MessageManager::existsAndIsCurrentThread() || ! juce::isPositiveAndBelow (index, (int) gestureDepth.size()))
+        return;
+    if (gestureDepth[(size_t) index] <= 0 || --gestureDepth[(size_t) index] > 0)
+        return;
+    --openGestures;
+    const float before = gestureStart[(size_t) index];
+    const float after = getParameters()[index]->getValue();
+    if (after != before)
+        undoManager.perform (new ParamAction (*this, index, before, after));
+}
+
+void TamerAudioProcessor::endOpenGestures()
+{
+    const auto& ps = getParameters();
+    for (int i = 0; i < ps.size(); ++i)
+    {
+        if (gestureDepth[(size_t) i] > 0)
+        {
+            gestureDepth[(size_t) i] = 1;   // one begin reached the host, one end closes it
+            ps[i]->endChangeGesture();
+        }
+    }
+}
+
+//==============================================================================
 EngineParams TamerAudioProcessor::readParams() const noexcept
 {
     EngineParams p;
@@ -65,6 +195,7 @@ EngineParams TamerAudioProcessor::readParams() const noexcept
     p.autoGain = rawAutoGain->load() > 0.5f;
     p.sidechain = rawSidechain->load() > 0.5f;
     p.scListen = rawScListen->load() > 0.5f;
+    p.target   = juce::jlimit (0, 2, juce::roundToInt (rawTarget->load()));
 
     for (int i = 0; i < kNumNodes; ++i)
     {
@@ -92,6 +223,14 @@ void TamerAudioProcessor::prepareToPlay (double sampleRate, int)
     setLatencySamples (engine.getLatencySamples());
 }
 
+// The host's "start again from nothing" (Audio Unit Reset, VST3 setProcessing (false)): the engine clears
+// its delay lines and analysis at the start of the next block, on the audio thread (unless that block is in
+// the middle of the fade to Bypass: JUCE's Audio Unit wrapper resets when the host switches Bypass on).
+void TamerAudioProcessor::reset()
+{
+    engine.requestReset();
+}
+
 bool TamerAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto in = layouts.getMainInputChannelSet();
@@ -117,11 +256,36 @@ static void storeMax (std::atomic<float>& slot, float v) noexcept
     while (v > cur && ! slot.compare_exchange_weak (cur, v)) {}
 }
 
+// NaN, Inf and absurdly large samples (2^24 = +144 dBFS and above) become silence. One of them in the
+// analysis would otherwise stay in the smoothed spectrum and the gain reduction for good.
+static int silenceBadSamples (float* d, int n) noexcept
+{
+    int bad = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        juce::uint32 bits;
+        std::memcpy (&bits, d + i, sizeof (bits));
+        if ((bits & 0x7f800000u) >= 0x4b800000u)   // exponent >= 24, which includes Inf and NaN
+        {
+            d[i] = 0.0f;
+            ++bad;
+        }
+    }
+    return bad;
+}
+
 void TamerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
 
     const int n = buffer.getNumSamples();
+    {
+        int bad = 0;
+        for (int c = 0; c < buffer.getNumChannels(); ++c)   // main input and sidechain
+            bad += silenceBadSamples (buffer.getWritePointer (c), n);
+        if (bad > 0)
+            badSamples.fetch_add (bad);
+    }
     auto mainIn = getBusBuffer (buffer, true, 0);
     auto main = getBusBuffer (buffer, false, 0);   // processed in place (same channels as the main input)
     for (int c = mainIn.getNumChannels(); c < main.getNumChannels(); ++c)
@@ -152,7 +316,7 @@ void TamerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     for (int c = 0; c < nCh; ++c)
         storeMax (inPeak[c], main.getMagnitude (c, 0, n));
 
-    engine.setParams (readParams());
+    engine.setParams (readParams(), isNonRealtime());
     engine.process (main.getArrayOfWritePointers(), nCh, n, sc, nSc);
 
     for (int c = 0; c < nCh; ++c)
@@ -174,19 +338,77 @@ juce::AudioProcessorEditor* TamerAudioProcessor::createEditor()
 void TamerAudioProcessor::selectSlot (int slot)
 {
     slot = juce::jlimit (0, 1, slot);
-    const juce::ScopedLock sl (abLock);
     if (slot == abActive)
         return;
-    abSlot[abActive] = apvts.copyState();
-    if (abSlot[slot].isValid())
-        apvts.replaceState (abSlot[slot].createCopy());
-    abActive = slot;
+    beginUndoStep();   // the switch is an undo step of its own, the history before it stays
+    undoManager.perform (new SlotAction (*this, abActive, slot));
+}
+
+void TamerAudioProcessor::switchSlot (int slot)
+{
+    juce::ValueTree incoming;
+    {
+        const juce::ScopedLock sl (abLock);
+        if (slot == abActive)
+            return;
+        abSlot[abActive] = apvts.copyState();
+        incoming = abSlot[slot];
+        abActive = slot;
+    }
+    if (incoming.isValid())   // a slot never visited starts as a copy of the other one
+        applySettings (incoming);
 }
 
 void TamerAudioProcessor::copyActiveToOther()
 {
-    const juce::ScopedLock sl (abLock);
-    abSlot[1 - abActive] = apvts.copyState();
+    beginUndoStep();
+    undoManager.perform (new CopyAction (*this));
+}
+
+void TamerAudioProcessor::applySettings (const juce::ValueTree& tree)
+{
+    for (auto* p : getParameters())
+    {
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (rp == nullptr || pid::isGlobal (rp->getParameterID()))
+            continue;
+        float target = rp->getDefaultValue();   // not in the slot (saved by an older version) or unreadable: default
+        const auto child = tree.getChildWithProperty ("id", rp->getParameterID());
+        if (child.isValid() && child.hasProperty ("value"))
+        {
+            const float v = (float) child.getProperty ("value");
+            if (std::isfinite (v))
+                target = rp->convertTo0to1 (v);
+        }
+        if (target != rp->getValue())
+            rp->setValueNotifyingHost (target);
+    }
+}
+
+// Makes a saved state complete before it is handed to JUCE: a parameter the state has no entry for (saved by
+// an older version) gets its default written out, and so does a value that is not a number ("nan" in a
+// damaged or hand-edited state would otherwise become a NaN parameter).
+void TamerAudioProcessor::completeState (juce::ValueTree& tree) const
+{
+    for (auto* p : getParameters())
+    {
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (rp == nullptr)
+            continue;
+        const float def = rp->convertFrom0to1 (rp->getDefaultValue());
+        auto child = tree.getChildWithProperty ("id", rp->getParameterID());
+        if (! child.isValid())
+        {
+            child = juce::ValueTree ("PARAM");
+            child.setProperty ("id", rp->getParameterID(), nullptr);
+            child.setProperty ("value", def, nullptr);
+            tree.appendChild (child, nullptr);
+        }
+        else if (! child.hasProperty ("value") || ! std::isfinite ((float) child.getProperty ("value")))
+        {
+            child.setProperty ("value", def, nullptr);
+        }
+    }
 }
 
 void TamerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -196,6 +418,9 @@ void TamerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setAttribute ("presetName", presets.getCurrentName());
     root.setAttribute ("uiW", uiWidth);
     root.setAttribute ("uiH", uiHeight);
+    root.setAttribute ("uiCurve", uiCurveMode);
+    root.setAttribute ("presetModified", presets.isModified() ? 1 : 0);
+    root.setAttribute ("presetUser", presets.isCurrentUser() ? 1 : 0);
 
     if (auto xml = apvts.copyState().createXml())
         root.addChildElement (xml.release());
@@ -227,11 +452,22 @@ void TamerAudioProcessor::setStateInformation (const void* data, int sizeInBytes
     if (xml->hasTagName ("TamerState"))
     {
         if (auto* st = xml->getChildByName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*st));
+        {
+            auto tree = juce::ValueTree::fromXml (*st);
+            if (tree.hasType (apvts.state.getType()))
+            {
+                completeState (tree);
+                apvts.replaceState (tree);
+            }
+        }
+        undoManager.clearUndoHistory();   // the steps belonged to the settings that were just replaced
 
-        presets.setCurrentFromState (xml->getStringAttribute ("presetName"));
+        presets.setCurrentFromState (xml->getStringAttribute ("presetName"),
+                                     xml->getIntAttribute ("presetModified", 0) != 0,
+                                     xml->getIntAttribute ("presetUser", -1));
         uiWidth = xml->getIntAttribute ("uiW", uiWidth);
         uiHeight = xml->getIntAttribute ("uiH", uiHeight);
+        uiCurveMode = juce::jlimit (0, 1, xml->getIntAttribute ("uiCurve", 0));
 
         const juce::ScopedLock sl (abLock);
         abActive = juce::jlimit (0, 1, xml->getIntAttribute ("abActive", 0));
@@ -245,7 +481,13 @@ void TamerAudioProcessor::setStateInformation (const void* data, int sizeInBytes
     }
     else if (xml->hasTagName (apvts.state.getType()))
     {
-        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        auto tree = juce::ValueTree::fromXml (*xml);
+        if (tree.hasType (apvts.state.getType()))
+        {
+            completeState (tree);
+            apvts.replaceState (tree);
+            undoManager.clearUndoHistory();
+        }
     }
 }
 

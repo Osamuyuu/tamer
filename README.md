@@ -8,7 +8,7 @@ and turns down only those, only while they stick out. It was tuned on close-mike
 so by default it leaves the voice's fundamental and first formant alone.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
-- Built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz), host-compensated
+- Version 1.4.0 · built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz, 8192 at 176.4/192 kHz), host-compensated
 
 ## 다운로드 / Download
 
@@ -38,17 +38,22 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | Threshold / Slope | level floor (dB, tilt dB/oct around 1 kHz): quieter parts are left alone |
 | Mix / Output | dry/wet, output gain |
 | Auto Gain | slowly matches the K-weighted output loudness to the input (off by default) |
-| Priority curve | up to 6 nodes (Bell / Low Cut / High Cut) scale the processing per frequency |
+| Amount curve | up to 6 nodes (Bell / Low Cut / High Cut) scale the processing per frequency |
 | Sensitivity curve | up to 4 nodes (Bell / Low Shelf / High Shelf) add -100..+100 % to Sensitivity per frequency: catch smaller resonances in one range, fewer in another |
 | Sidechain | external detection input (mono or stereo): the sidechain decides where to cut, the cuts apply to the track; Listen monitors the sidechain |
 | Delta / Bypass | listen to what is removed / latency-compensated bypass |
+| Band Listen | hold Alt (Option on a Mac) and press in the graph: only the band under the mouse is heard while the button is down (drag = frequency, wheel = width); with Delta on, only what is removed in that band. A monitor state, not a parameter |
+| GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` next to the GR scale shows the largest one; click the number to reset |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
-| A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`) |
+| Process | which channel of a stereo track is cut: Both (default), or only Left / Right (L/R mode) or only Mid / Side (Mid/Side mode); the other channel passes uncut |
+| A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`); A/B and presets leave Bypass, Delta, Auto Gain and the sidechain switches as they are |
 | Themes | Sakura (white & pink, the default) or Dark from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
+
+![Band Listen at 6 kHz, with the GR peak hold line and the largest cut](docs/screenshot_listen.png)
 
 ## How it works
 
-1. STFT, 2048-point Hann (44.1/48 kHz), hop N/4, Hann synthesis window, overlap-add.
+1. STFT, 2048-point Hann (44.1/48 kHz; 4096 at 88.2/96 kHz, 8192 above), hop N/4, Hann synthesis window, overlap-add.
 2. Power spectrum on a hybrid frequency grid (bin-spaced at low frequencies, 1/48 octave above), of the input,
    or of the sidechain input when SC is on (the cuts are always applied to the input).
 3. *Narrow* smoothing in the power domain (width = Q) gives the local level; *wide* (~1 octave)
@@ -58,13 +63,57 @@ blocked attempt (right-click → Open no longer works since macOS 15).
    in voiced frames, so individual voice harmonics are never mistaken for resonances.
 5. Cut = Depth × smoothstep((excess − T(Sensitivity + sensitivity-curve offset at that frequency)) / 6 dB),
    never deeper than the excess,
-   weighted by the priority curve and the threshold floor, then attack/release per frequency.
+   weighted by the amount curve and the threshold floor, then attack/release per frequency
+   (once per hop, about 11 ms: Attack settings below roughly 3 ms behave alike).
 6. Zero-phase gains interpolated back to FFT bins.
 
 `reference/tamer_ref.py` is the Python reference model of the whole plug-in (sample-exact framing).
 CI builds the plug-in on macOS and Windows and checks that the real VST3 and AU, run in a host,
-output the same audio as the reference model (`tests/ci_parity.py`, synthetic signals), plus `auval`
-on macOS.
+output the same audio as the reference model (`tests/ci_parity.py`, synthetic signals, 44.1 to 192 kHz),
+that the same offline render twice gives the same file, that bad input samples (NaN / Inf) leave nothing
+behind, and that a state saved by 1.3.2 still loads; `tools/TamerUiShot.cpp` drives the real editor
+(undo, A/B, presets, Band Listen, window sizes); plus `auval` on macOS.
+
+## Changes in 1.4.0
+
+New: Band Listen, GR peak hold (with the cut at the mouse in the readout), Process (cut only one channel of a
+stereo track).
+
+Fixed (each plug-in fix has a test in `tests/ci_parity.py` or `tools/TamerUiShot.cpp`):
+
+- One NaN / Inf / absurdly large (1e25) input sample (main or sidechain) left the output NaN for good, also with
+  Bypass on or Mix at 0 %. Such samples are now silence.
+- Switching Stereo Mode while audio ran decoded one latency of audio the wrong way (a loud burst).
+- An offline render with Q changing in it was not the same twice, and a Q change came late.
+- Undo right after a change could undo the edit before it instead; a mouse-wheel width change was undone together
+  with the edit before it; values moved by the host (automation) became undo steps; A/B cleared the undo history
+  and switched Bypass, Delta, Auto Gain and the sidechain switches with the slot.
+- `reset()` (Audio Unit Reset, VST3 when processing stops) did not clear the delay lines, the analysis or the
+  Auto Gain amount.
+- Closing the window during a drag left the parameter gesture open.
+- Value boxes: an empty box or text without a number set 0 or a range end (Threshold jumped to 0 dB), `3,5` was
+  read as 35, and a box being typed into closed when the value moved.
+- After switching Sakura → Dark in an open window, a value box being typed into was white on white.
+- At the minimum window size the hint text was squashed and cut and the title disappeared; tooltips never showed;
+  a double-click with every node in use did nothing without saying why.
+- Lowering Link from 100 % brought back the per-channel reduction of an earlier passage for a moment.
+- Presets: the list pointed at the wrong preset after another instance saved one, a user preset named like a
+  factory preset showed as the factory one, a preset could not be picked again to reload it, and saving over an
+  existing name did not ask.
+- The curve tab being edited (Amount / Sensitivity) was not saved with the session.
+- Below 8 kHz sample rate the harmonic guard read past the spectrum (at 3 kHz the process crashed).
+
+Installers and releases:
+
+- `설치.bat` said `[OK]` while a running host kept the old plug-in file in place, and the installer / uninstaller
+  failed with a ' in the folder path; `install.command` said `[OK]` when the old copy could not be replaced
+  (checked in a sandbox on Windows, `install.command` with Git Bash; not part of CI).
+- Releases: both zips are attached by one job after both platforms pass, and the macOS install check runs after it
+  (not yet run on GitHub at the time of writing).
+
+Existing projects open unchanged: Process is new and defaults to Both. At the same settings the output is that of
+1.3.2 sample for sample in L/R mode, and within float rounding (about −134 dB) in Mid/Side mode, where the
+conversion now happens inside each analysis frame.
 
 ## Build
 

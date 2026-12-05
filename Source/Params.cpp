@@ -21,6 +21,38 @@ const NodeDefault kSensNodeDefaults[kNumSensNodes] = {
     { false, SensBell, 10000.0f, 30.0f, 1.0f },
 };
 
+juce::String normaliseNumberText (const juce::String& text)
+{
+    juce::String out;
+    for (auto t = text.getCharPointer(); ! t.isEmpty(); ++t)
+    {
+        juce::juce_wchar c = *t;
+        if (c >= 0xff10 && c <= 0xff19)   c = (juce::juce_wchar) ('0' + (c - 0xff10));   // full-width digits
+        else if (c == 0xff0e) c = '.';
+        else if (c == 0xff0c) c = ',';
+        else if (c == 0xff0d || c == 0x2212 || c == 0x2013) c = '-';                       // other minus signs
+        else if (c == 0xff4b || c == 0xff2b) c = 'k';
+        out += c;
+    }
+
+    // one comma and no point: a decimal comma ("3,5"), unless exactly three digits follow ("1,200")
+    const int comma = out.indexOfChar (',');
+    if (comma >= 0 && comma == out.lastIndexOfChar (',') && ! out.containsChar ('.')
+        && out.substring (comma + 1).retainCharacters ("0123456789").length() != 3)
+        return out.replaceCharacter (',', '.');
+    return out.removeCharacters (",");
+}
+
+bool hasNumber (const juce::String& text)
+{
+    return normaliseNumberText (text).containsAnyOf ("0123456789");
+}
+
+float parseNumber (const juce::String& text)
+{
+    return normaliseNumberText (text).retainCharacters ("-0123456789.").getFloatValue();
+}
+
 juce::String formatHz (float hz)
 {
     if (hz >= 10000.0f) return juce::String (hz / 1000.0f, 1) + " kHz";
@@ -53,10 +85,11 @@ namespace
         return FloatAttr()
             .withLabel (unit)
             .withStringFromValueFunction ([unit, decimals] (float v, int) { return juce::String (v, decimals) + " " + unit; })
-            .withValueFromStringFunction ([] (const juce::String& s) { return s.retainCharacters ("-0123456789.").getFloatValue(); });
+            .withValueFromStringFunction ([] (const juce::String& s) { return parseNumber (s); });
     }
 
-    // version hint: 1 = parameters of Tamer 1.0-1.2, 2 = added in 1.3 (keeps the Audio Unit parameter order)
+    // version hint: 1 = parameters of Tamer 1.0-1.2, 2 = added in 1.3, 3 = added in 1.4
+    // (keeps the Audio Unit parameter order)
     void addFloat (juce::AudioProcessorValueTreeState::ParameterLayout& l, const juce::String& id,
                    const juce::String& name, Range range, float def, FloatAttr attr, int version = 1)
     {
@@ -98,8 +131,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                              .withStringFromValueFunction ([] (float v, int) { return formatHz (v); })
                              .withValueFromStringFunction ([] (const juce::String& s)
                              {
-                                 const float v = s.retainCharacters ("0123456789.").getFloatValue();
-                                 return s.containsIgnoreCase ("k") ? v * 1000.0f : v;
+                                 const auto t = normaliseNumberText (s);
+                                 const float v = t.retainCharacters ("0123456789.").getFloatValue();
+                                 return t.containsIgnoreCase ("k") ? v * 1000.0f : v;
                              }));
         addFloat (l, pid::node (i, "amt"), n + "Amount", Range (0.0f, 200.0f, 0.1f), d.amt, fmt ("%", 0));
         addFloat (l, pid::node (i, "width"), n + "Width", skewed (kWidthMin, kWidthMax, 1.0f), d.width,
@@ -123,8 +157,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                              .withStringFromValueFunction ([] (float v, int) { return formatHz (v); })
                              .withValueFromStringFunction ([] (const juce::String& s)
                              {
-                                 const float v = s.retainCharacters ("0123456789.").getFloatValue();
-                                 return s.containsIgnoreCase ("k") ? v * 1000.0f : v;
+                                 const auto t = normaliseNumberText (s);
+                                 const float v = t.retainCharacters ("0123456789.").getFloatValue();
+                                 return t.containsIgnoreCase ("k") ? v * 1000.0f : v;
                              }), 2);
         addFloat (l, pid::sensNode (i, "amt"), n + "Amount", Range (kSensOffsetMin, kSensOffsetMax, 0.1f), d.amt,
                   FloatAttr().withLabel ("%")
@@ -133,13 +168,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                                  const int r = juce::roundToInt (v);
                                  return (r > 0 ? "+" : "") + juce::String (r) + " %";
                              })
-                             .withValueFromStringFunction ([] (const juce::String& s)
-                             {
-                                 return s.retainCharacters ("-0123456789.").getFloatValue();
-                             }), 2);
+                             .withValueFromStringFunction ([] (const juce::String& s) { return parseNumber (s); }), 2);
         addFloat (l, pid::sensNode (i, "width"), n + "Width", skewed (kWidthMin, kWidthMax, 1.0f), d.width,
                   fmt ("oct", 2), 2);
     }
+
+    // added in 1.4.0 (appended): which channel of a stereo track is processed
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { pid::target, 3 }, "Process",
+                                                         juce::StringArray { "Both", "Ch 1 (L/Mid)", "Ch 2 (R/Side)" }, 0));
     return l;
 }
 

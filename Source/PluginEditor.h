@@ -17,6 +17,7 @@ public:
 
 private:
     void refreshValue();
+    void commitText();
 
     juce::RangedAudioParameter* param = nullptr;
     juce::Slider slider;
@@ -46,10 +47,12 @@ private:
 class SaveOverlay : public juce::Component
 {
 public:
-    SaveOverlay (std::function<void (const juce::String&)> onSave, std::function<void()> onCancel);
+    SaveOverlay (std::function<void (const juce::String&)> onSave, std::function<void()> onCancel,
+                 std::function<bool (const juce::String&)> nameExists);
     void paint (juce::Graphics&) override;
     void resized() override;
     void focus();
+    void trySave (const juce::String& name);   // an existing name is only overwritten when asked a second time
 
 private:
     juce::Label title;
@@ -57,6 +60,8 @@ private:
     juce::TextButton saveButton, cancelButton;
     std::function<void (const juce::String&)> save;
     std::function<void()> cancel;
+    std::function<bool (const juce::String&)> exists;
+    juce::String confirmedName;
 };
 
 /** Settings (gear) button: opens the theme menu. */
@@ -83,6 +88,9 @@ public:
     juce::PopupMenu createSettingsMenu() const;
     void settingsMenuChosen (int result);
 
+    /** UI test: one tick of the editor's timer right now (meters, spectrum, sidechain status, preset box). */
+    void testTick() { timerCallback(); }
+
 private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme changed (any Tamer window)
@@ -90,6 +98,8 @@ private:
     void applyThemeColours();
     void showSettingsMenu();
     void refreshPresetBox();
+    void refreshTargetBox();
+    void layoutHint();
     void openSaveOverlay();
     void closeSaveOverlay();
 
@@ -116,10 +126,11 @@ private:
     SpectrumView spectrum;
     MeterView meters;
 
-    juce::Label stereoLabel, linkLabel, linkValue, latencyLabel, hintLabel;
-    juce::ComboBox stereoBox;
+    juce::Label stereoLabel, targetLabel, linkLabel, linkValue, latencyLabel, hintLabel;
+    juce::ComboBox stereoBox, targetBox;
     juce::Slider linkSlider;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoAttachment, targetAttachment;
+    int targetBoxMode = -1;   // which names the Process box shows: 0 L/R, 1 Mid/Side
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> linkAttachment;
 
     juce::TextButton scButton { "SC" }, listenButton { "Listen" };
@@ -129,6 +140,10 @@ private:
     std::unique_ptr<SaveOverlay> saveOverlay;
     int lastPresetIndex = -2;
     juce::String lastPresetName;
+    bool lastPresetModified = false;
+    bool showTitle = true;
+
+    juce::TooltipWindow tooltipWindow { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TamerAudioProcessorEditor)
 };

@@ -2,18 +2,22 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <vector>
+
 #include "Params.h"
 #include "Presets.h"
 #include "TamerEngine.h"
 
-class TamerAudioProcessor : public juce::AudioProcessor
+class TamerAudioProcessor : public juce::AudioProcessor,
+                            private juce::AudioProcessorListener
 {
 public:
     TamerAudioProcessor();
-    ~TamerAudioProcessor() override = default;
+    ~TamerAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
+    void reset() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -39,12 +43,28 @@ public:
 
     tamer::EngineParams readParams() const noexcept;
 
-    // A/B comparison (message thread)
+    // A/B comparison (message thread). The slots hold the settings; the monitoring / routing switches
+    // (pid::isGlobal: Bypass, Delta, Auto Gain, SC, Listen) stay as they are, like with presets.
     int getActiveSlot() const noexcept { return abActive; }
     void selectSlot (int slot);
     void copyActiveToOther();
 
+    //==============================================================================
+    // Undo / Redo (message thread). Every change the user makes in the editor is wrapped in a parameter
+    // gesture; the step is recorded when the gesture ends, with the values from before and after it.
+    // Host automation is not a gesture and is never recorded.
     juce::UndoManager undoManager;
+
+    /** Starts a new undo step (the editor calls this on every mouse click). */
+    void beginUndoStep();
+    /** Changes for which this returns the same number belong to one undo step. */
+    int getUndoSerial() const noexcept { return undoSerial; }
+    /** While set, gestures join the current undo step instead of starting one (wheel turns on one node). */
+    bool joinUndoStep = false;
+    /** Ends every gesture that is still open (the editor is closing in the middle of a drag). */
+    void endOpenGestures();
+    int getNumOpenGestures() const noexcept { return openGestures; }
+
     juce::AudioProcessorValueTreeState apvts;
     tamer::Engine engine;
     tamer::PresetManager presets;
@@ -54,6 +74,7 @@ public:
     std::atomic<int> scChannels { 0 };         // channels the host currently feeds to the sidechain bus
     std::atomic<int> scBlocks { 0 };           // processed blocks (lets the editor tell "no audio running")
     std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its meters on new audio
+    std::atomic<int> badSamples { 0 };         // NaN / Inf / absurdly large input samples replaced by silence
     int uiWidth = 1120, uiHeight = 680;
     int uiCurveMode = 0;                       // editor: which curve is being edited (0 amount, 1 sensitivity)
 
@@ -66,6 +87,19 @@ private:
         std::atomic<float>* amt = nullptr;
         std::atomic<float>* width = nullptr;
     };
+
+    class ParamAction;
+    class SlotAction;
+    class CopyAction;
+
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (juce::AudioProcessor*, const juce::AudioProcessorListener::ChangeDetails&) override {}
+    void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int parameterIndex) override;
+    void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int parameterIndex) override;
+
+    void switchSlot (int slot);
+    void applySettings (const juce::ValueTree& tree);   // everything except the pid::isGlobal switches
+    void completeState (juce::ValueTree& tree) const;   // parameters a saved state lacks get their defaults
 
     std::atomic<float>* rawDepth = nullptr;
     std::atomic<float>* rawSens = nullptr;
@@ -83,12 +117,17 @@ private:
     std::atomic<float>* rawAutoGain = nullptr;
     std::atomic<float>* rawSidechain = nullptr;
     std::atomic<float>* rawScListen = nullptr;
+    std::atomic<float>* rawTarget = nullptr;
     NodeRaw rawNodes[tamer::kNumNodes];
     NodeRaw rawSensNodes[tamer::kNumSensNodes];
 
     juce::ValueTree abSlot[2];
     int abActive = 0;
     juce::CriticalSection abLock;
+
+    std::vector<int> gestureDepth;
+    std::vector<float> gestureStart;
+    int openGestures = 0, undoBatch = 0, undoSerial = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TamerAudioProcessor)
 };

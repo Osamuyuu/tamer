@@ -13,7 +13,7 @@ permissions:
 jobs:
   mac:
     # Intel runner: the arm64 pool is capacity-constrained. The build is still universal (arm64 + x86_64);
-    # the tests below run the x86_64 slice.
+    # the tests below run the x86_64 slice only, the arm64 slice is built but not run here.
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -51,7 +51,6 @@ jobs:
         run: python tests/ci_parity.py build/TamerHost_artefacts/Release/TamerHost ~/Library/Audio/Plug-Ins/Components/Tamer.component work_au
 
       - name: UI snapshot and interaction test
-        continue-on-error: true
         run: build/TamerUiShot_artefacts/Release/TamerUiShot work_vst3/voice_s44.wav ui_mac 4
 
       - name: Package
@@ -76,12 +75,6 @@ jobs:
           path: ui_mac_*.png
           if-no-files-found: ignore
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Tamer-mac.zip
-
   windows:
     runs-on: windows-2022
     steps:
@@ -103,6 +96,9 @@ jobs:
       - name: Audio parity, VST3 (plug-in vs Python reference)
         run: python tests/ci_parity.py build/TamerHost_artefacts/Release/TamerHost.exe build/Tamer_artefacts/Release/VST3/Tamer.vst3 work_vst3
 
+      - name: UI snapshot and interaction test
+        run: build/TamerUiShot_artefacts/Release/TamerUiShot.exe work_vst3/voice_s44.wav ui_win 4
+
       - name: Package
         shell: pwsh
         run: |
@@ -116,8 +112,38 @@ jobs:
           name: Tamer-windows
           path: dist/Tamer-windows.zip
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-windows
+          path: ui_win_*.png
+          if-no-files-found: ignore
+
+  # The release is made once, after both builds passed, with both zips: the one-line macOS install reads
+  # releases/latest, so a release must never be public with only one of the two in it.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ mac, windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tamer-mac
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tamer-windows
+          path: dist
+
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Tamer-windows.zip
+          files: |
+            dist/Tamer-mac.zip
+            dist/Tamer-windows.zip
+
+  # A release made by a workflow does not start other workflows, so the install check is called from here.
+  verify-mac-install:
+    needs: release
+    uses: ./.github/workflows/verify-mac-install.yml

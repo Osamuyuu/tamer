@@ -1,10 +1,24 @@
 // Test host: loads the built VST3 through JUCE's VST3 hosting, sets parameters by name,
 // processes a WAV with fixed or random block sizes, writes a float WAV, optional state round trip.
 // usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sidechain.wav]
+//                  [--late Name=Value ...] [--at SAMPLE Name=Value ...] [--reset] [--realtime]
+//                  [--savestate FILE] [--loadstate FILE]
 // --sc feeds sidechain.wav (mono or stereo, zero-padded / cut to the input length) to the plug-in's sidechain bus;
 // without it the sidechain bus (if the plug-in has one) is left switched off.
+// --late: set after the plug-in was prepared, right before the render (turn a knob, bounce straight away).
+// --at:   set in the middle of the render, before the first block that starts at or after SAMPLE.
+// --reset: after the render reset the plug-in as a host does between two passes (see hostReset) and feed
+//          silence; anything but silence coming out is an error (exit 9).
+// --state: save / restore round trip into a second instance; a parameter that differs is an error (exit 8).
+// --savestate / --loadstate: write the state to a file after the parameters were set / load a state file
+//          (after the Name=Value settings, so it has something to overwrite) and list every parameter.
+// The render is offline (non-realtime) unless --realtime is given (see setOffline).
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+
+#if JUCE_MAC
+ #include <AudioUnit/AudioUnit.h>
+#endif
 
 #include <cmath>
 #include <iostream>
@@ -13,6 +27,34 @@
 using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+// JUCE's VST3 hosting passes the offline mode on (process mode kOffline), and its reset() switches processing
+// and the plug-in off and on again. Its Audio Unit hosting does neither: it never sets the offline-render
+// property, and reset() does nothing there. For an Audio Unit both go to the unit itself, as an AU host does it.
+static void setOffline (AudioPluginInstance& inst, bool offline)
+{
+    inst.setNonRealtime (offline);
+   #if JUCE_MAC
+    if (auto* au = inst.getAudioUnitClient())
+    {
+        const UInt32 value = offline ? 1 : 0;
+        AudioUnitSetProperty (au->getAudioUnitHandle(), kAudioUnitProperty_OfflineRender, kAudioUnitScope_Global, 0,
+                              &value, sizeof (value));
+    }
+   #endif
+}
+
+static void hostReset (AudioPluginInstance& inst)
+{
+   #if JUCE_MAC
+    if (auto* au = inst.getAudioUnitClient())
+    {
+        AudioUnitReset (au->getAudioUnitHandle(), kAudioUnitScope_Global, 0);
+        return;
+    }
+   #endif
+    inst.reset();
+}
 
 int main (int argc, char* argv[])
 {
@@ -28,9 +70,11 @@ int main (int argc, char* argv[])
     for (int i = 4; i < argc; ++i)
         args.add (argv[i]);
     int block = 512;
-    bool randomBlocks = false, stateTest = false, stressQ = false;
-    String scPath;
-    StringPairArray params;
+    bool randomBlocks = false, stateTest = false, stressQ = false, resetTest = false, realtime = false;
+    String scPath, saveStatePath, loadStatePath;
+    StringPairArray params, lateParams;
+    struct Timed { int at; String name, value; bool done = false; };
+    std::vector<Timed> timed;
     for (int i = 4; i < argc; ++i)
     {
         const String a (argv[i]);
@@ -38,6 +82,21 @@ int main (int argc, char* argv[])
         else if (a == "--random")            randomBlocks = true;
         else if (a == "--state")             stateTest = true;
         else if (a == "--stressq")           stressQ = true;
+        else if (a == "--reset")             resetTest = true;
+        else if (a == "--realtime")          realtime = true;
+        else if (a == "--savestate" && i + 1 < argc) saveStatePath = String (argv[++i]);
+        else if (a == "--loadstate" && i + 1 < argc) loadStatePath = String (argv[++i]);
+        else if (a == "--late" && i + 1 < argc)
+        {
+            const String l (argv[++i]);
+            lateParams.set (l.upToFirstOccurrenceOf ("=", false, false), l.fromFirstOccurrenceOf ("=", false, false));
+        }
+        else if (a == "--at" && i + 2 < argc)
+        {
+            const int at = String (argv[++i]).getIntValue();
+            const String l (argv[++i]);
+            timed.push_back ({ at, l.upToFirstOccurrenceOf ("=", false, false), l.fromFirstOccurrenceOf ("=", false, false) });
+        }
         else if (a == "--sc" && i + 1 < argc) scPath = String (argv[++i]);
         else if (a.contains ("="))           params.set (a.upToFirstOccurrenceOf ("=", false, false),
                                                          a.fromFirstOccurrenceOf ("=", false, false));
@@ -110,30 +169,68 @@ int main (int argc, char* argv[])
     const int nBuf = nCh + nSc;   // main input channels first, then the sidechain bus
 
     say ("parameters: " + String (inst->getParameters().size()));
-    for (auto* p : inst->getParameters())
+    // "Name=@0.123" sets the normalised value directly (format independent, used by CI),
+    // "Name=Value" goes through the plug-in's own text parser
+    auto setParam = [&] (const String& name, const String& v, const String& how)
     {
-        const String name = p->getName (100);
-        if (params.containsKey (name))
+        bool found = false;
+        for (auto* p : inst->getParameters())
         {
-            // "Name=@0.123" sets the normalised value directly (format independent, used by CI),
-            // "Name=Value" goes through the plug-in's own text parser
-            const String v = params[name];
-            p->setValueNotifyingHost (v.startsWithChar ('@') ? v.substring (1).getFloatValue() : p->getValueForText (v));
-            say ("  set " + name + " -> " + p->getCurrentValueAsText());
+            if (p->getName (100) == name)
+            {
+                p->setValueNotifyingHost (v.startsWithChar ('@') ? v.substring (1).getFloatValue() : p->getValueForText (v));
+                say ("  " + how + " " + name + " -> " + p->getCurrentValueAsText());
+                found = true;
+            }
         }
-    }
+        if (! found)
+            say ("  NO SUCH PARAMETER: " + name);
+        return found;
+    };
+    bool allFound = true;
+    for (auto& k : params.getAllKeys())
+        allFound = setParam (k, params[k], "set") && allFound;
+    if (! allFound) return 10;   // a misspelt name must not pass as "nothing changed"
 
-    inst->setNonRealtime (true);
+    setOffline (*inst, ! realtime);
     inst->prepareToPlay (sr, block);
     {
         // VST3 parameter changes reach the processor with the next process call:
         // run one silent block, then prepare again so processing starts from the final settings.
+        // releaseResources() first: without it the VST3 hosting code sees "already prepared with this
+        // rate and block size" and the second prepareToPlay does nothing, leaving the silent block inside.
         AudioBuffer<float> silent (nBuf, block);
         silent.clear();
         MidiBuffer m;
         inst->processBlock (silent, m);
+        inst->releaseResources();
         inst->prepareToPlay (sr, block);
     }
+    if (saveStatePath.isNotEmpty())
+    {
+        MemoryBlock mb;
+        inst->getStateInformation (mb);
+        File (saveStatePath).replaceWithData (mb.getData(), mb.getSize());
+        say ("state saved: " + String ((int) mb.getSize()) + " bytes");
+    }
+    if (loadStatePath.isNotEmpty())
+    {
+        MemoryBlock mb;
+        if (! File (loadStatePath).loadFileAsData (mb)) { say ("cannot read " + loadStatePath); return 2; }
+        inst->setStateInformation (mb.getData(), (int) mb.getSize());
+        MessageManager::getInstance()->runDispatchLoopUntil (50);
+        for (auto* p : inst->getParameters())
+            say ("param: " + p->getName (100) + " = " + p->getCurrentValueAsText() + " | " + String (p->getValue(), 6));
+        AudioBuffer<float> silent (nBuf, block);
+        silent.clear();
+        MidiBuffer m;
+        inst->processBlock (silent, m);
+        inst->releaseResources();
+        inst->prepareToPlay (sr, block);
+    }
+    for (auto& k : lateParams.getAllKeys())
+        if (! setParam (k, lateParams[k], "late set"))
+            return 10;
     say ("latency: " + String (inst->getLatencySamples()) + " samples @ " + String (sr) + " Hz, "
          + String (nCh) + " ch, block " + String (block) + (randomBlocks ? " (random sizes)" : "")
          + (nSc > 0 ? ", sidechain " + String (nSc) + " ch" : String()));
@@ -146,9 +243,19 @@ int main (int argc, char* argv[])
         if (p->getName (100) == "Q")
             qParam = p;
     int blockCount = 0, qChanges = 0;
+    double worstBlockMs = 0.0, worstBlockS = 0.0;
     const double t0 = Time::getMillisecondCounterHiRes();
     for (int pos = 0; pos < len;)
     {
+        for (auto& t : timed)
+        {
+            if (! t.done && pos >= t.at)
+            {
+                t.done = true;
+                if (! setParam (t.name, t.value, "at " + String (pos) + " set"))
+                    return 10;
+            }
+        }
         if (stressQ && qParam != nullptr && (blockCount++ % 7) == 0)
         {
             // hammer the background kernel rebuild while audio keeps running
@@ -164,12 +271,20 @@ int main (int argc, char* argv[])
             buf.copyFrom (c, 0, in, c, pos, n);
         for (int c = 0; c < nSc; ++c)
             buf.copyFrom (nCh + c, 0, scIn, c, pos, n);
+        const double b0 = Time::getMillisecondCounterHiRes();
         inst->processBlock (buf, midi);
+        const double bms = Time::getMillisecondCounterHiRes() - b0;
+        if (bms > worstBlockMs)
+        {
+            worstBlockMs = bms;
+            worstBlockS = n / sr;
+        }
         for (int c = 0; c < nCh; ++c)
             out.copyFrom (c, pos, buf, c, 0, n);
         pos += n;
     }
     const double ms = Time::getMillisecondCounterHiRes() - t0;
+    say ("slowest block: " + String (worstBlockMs, 3) + " ms (that block is " + String (worstBlockS * 1000.0, 3) + " ms of audio)");
     say ("processed " + String (len / sr, 2) + " s in " + String (ms, 1) + " ms  (" + String (len / sr * 1000.0 / ms, 1)
          + "x realtime)" + (stressQ ? ", Q changed " + String (qChanges) + " times" : String()));
     int nonFinite = 0;
@@ -234,6 +349,25 @@ int main (int argc, char* argv[])
         }
     }
 
+    if (resetTest)
+    {
+        // what a host does between two passes (see hostReset: for a VST3 JUCE also prepares the plug-in again,
+        // for an Audio Unit this reaches the plug-in's reset() alone)
+        hostReset (*inst);
+        AudioBuffer<float> silent (nBuf, block);
+        MidiBuffer m;
+        float tail = 0.0f;
+        for (int done = 0; done < 3 * inst->getLatencySamples() + block; done += block)
+        {
+            silent.clear();
+            inst->processBlock (silent, m);
+            for (int c = 0; c < nCh; ++c)
+                tail = jmax (tail, silent.getMagnitude (c, 0, block));
+        }
+        say ("reset: peak after reset() with silence in: " + String (tail, 9));
+        if (! (tail <= 1.0e-9f)) { say ("RESET FAILED"); return 9; }
+    }
+
     if (stateTest)
     {
         MemoryBlock mb;
@@ -255,6 +389,7 @@ int main (int argc, char* argv[])
         }
         say ("state round trip: " + String (pa.size()) + " params, " + String (mism) + " mismatches, "
              + String ((int) mb.getSize()) + " bytes");
+        if (mism != 0 || pa.size() != pb.size()) { say ("STATE ROUND TRIP FAILED"); return 8; }
     }
 
     inst->releaseResources();

@@ -25,6 +25,7 @@ namespace pid
     inline const juce::String autogain { "autogain" };
     inline const juce::String sidechain { "sc" };
     inline const juce::String sclisten  { "sclisten" };
+    inline const juce::String target    { "target" };
 
     /** Monitoring / gain-staging / routing switches that presets never change. */
     inline bool isGlobal (const juce::String& id)
@@ -59,5 +60,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 /** Pretty frequency text: "850 Hz", "1.20 kHz", "12.5 kHz". */
 juce::String formatHz (float hz);
+
+/** Typed numbers: full-width digits and signs become ASCII, a decimal comma becomes a point. */
+juce::String normaliseNumberText (const juce::String& text);
+bool hasNumber (const juce::String& text);
+float parseNumber (const juce::String& text);
 
 } // namespace tamer

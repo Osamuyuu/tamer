@@ -1,5 +1,6 @@
 #include "Presets.h"
 
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@ PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s) : state (s)
 {
     currentName = juce::String::fromUTF8 (factory()[0].name);
     refresh();
+    takeSnapshot();
 }
 
 static juce::File& userDirectoryOverride()
@@ -74,6 +76,49 @@ void PresetManager::refresh()
         } cmp;
         userFiles.sort (cmp);
     }
+
+    // the list may have changed under the current preset (saved from another instance, files added or
+    // removed in the folder): find it again by name
+    if (currentIsUser)
+    {
+        const int u = indexOfUser (currentName);
+        currentIndex = u >= 0 ? getNumFactory() + u : -1;
+    }
+}
+
+int PresetManager::indexOfUser (const juce::String& name) const
+{
+    for (int i = 0; i < userFiles.size(); ++i)
+        if (userFiles.getReference (i).getFileNameWithoutExtension() == name)
+            return i;
+    return -1;
+}
+
+bool PresetManager::userPresetExists (const juce::String& rawName) const
+{
+    const auto name = juce::File::createLegalFileName (rawName.trim());
+    return name.isNotEmpty() && getUserDirectory().getChildFile (name + ".xml").existsAsFile();
+}
+
+std::vector<float> PresetManager::currentValues() const
+{
+    std::vector<float> v;
+    for (auto* p : state.processor.getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (! pid::isGlobal (rp->getParameterID()))
+                v.push_back (rp->getValue());
+    return v;
+}
+
+void PresetManager::takeSnapshot()
+{
+    snapshot = currentValues();
+    modifiedOnLoad = false;
+}
+
+bool PresetManager::isModified() const
+{
+    return modifiedOnLoad || currentValues() != snapshot;
 }
 
 int PresetManager::getNumFactory() const { return (int) factory().size(); }
@@ -90,14 +135,29 @@ juce::StringArray PresetManager::getNames() const
 
 juce::String PresetManager::getCurrentName() const { return currentName; }
 
-void PresetManager::setCurrentFromState (const juce::String& name)
+void PresetManager::setCurrentFromState (const juce::String& name, bool modified, int savedAsUser)
 {
     currentName = name;
-    currentIndex = getNames().indexOf (name);
+    // A user preset may have the name of a factory preset: the session says which of the two it was.
+    // Sessions from before 1.4.0 do not: then the factory one is meant, unless only a user preset has the name.
+    int f = -1;
+    for (int i = 0; i < getNumFactory(); ++i)
+        if (juce::String::fromUTF8 (factory()[(size_t) i].name) == name)
+            f = i;
+    const int u = indexOfUser (name);
+    currentIsUser = savedAsUser == 1 || (f < 0 && u >= 0);
+    if (currentIsUser)
+        currentIndex = u >= 0 ? getNumFactory() + u : -1;   // its file is not on this computer: not in the list
+    else
+        currentIndex = f;
+    takeSnapshot();
+    modifiedOnLoad = modified;
 }
 
 void PresetManager::setPlain (const juce::String& id, float value)
 {
+    if (! std::isfinite (value))   // a damaged or hand-edited file: keep the default
+        return;
     if (auto* p = state.getParameter (id))
     {
         p->beginChangeGesture();
@@ -121,39 +181,47 @@ void PresetManager::resetToDefaults()
     }
 }
 
-void PresetManager::load (int index)
+bool PresetManager::load (int index)
 {
     const int nF = getNumFactory();
     if (index < 0 || index >= nF + userFiles.size())
-        return;
+        return false;
 
+    juce::ValueTree tree;
+    if (index >= nF)
+    {
+        if (auto xml = juce::XmlDocument::parse (userFiles[index - nF]))
+            tree = juce::ValueTree::fromXml (*xml);
+        if (! tree.hasType (state.state.getType()))
+            return false;   // file gone or not a preset: the settings and the current preset stay
+    }
+
+    if (onBeginLoad != nullptr)
+        onBeginLoad();
+    resetToDefaults();
     if (index < nF)
     {
-        resetToDefaults();
         for (auto& kv : factory()[(size_t) index].values)
             setPlain (kv.first, kv.second);
     }
     else
     {
-        const auto file = userFiles[index - nF];
-        if (auto xml = juce::XmlDocument::parse (file))
+        for (int i = 0; i < tree.getNumChildren(); ++i)
         {
-            auto tree = juce::ValueTree::fromXml (*xml);
-            if (tree.hasType (state.state.getType()))
-            {
-                resetToDefaults();
-                for (int i = 0; i < tree.getNumChildren(); ++i)
-                {
-                    auto child = tree.getChild (i);
-                    const auto id = child.getProperty ("id").toString();
-                    if (id.isNotEmpty() && child.hasProperty ("value") && ! pid::isGlobal (id))
-                        setPlain (id, (float) child.getProperty ("value"));
-                }
-            }
+            auto child = tree.getChild (i);
+            const auto id = child.getProperty ("id").toString();
+            if (id.isNotEmpty() && child.hasProperty ("value") && ! pid::isGlobal (id))
+                setPlain (id, (float) child.getProperty ("value"));
         }
     }
+    if (onEndLoad != nullptr)
+        onEndLoad();
+
     currentIndex = index;
+    currentIsUser = index >= nF;
     currentName = getNames()[index];
+    takeSnapshot();
+    return true;
 }
 
 void PresetManager::step (int delta)
@@ -182,9 +250,10 @@ bool PresetManager::saveUser (const juce::String& rawName)
     if (! xml->writeTo (file))
         return false;
 
-    refresh();
     currentName = name;
-    currentIndex = getNames().indexOf (name);
+    currentIsUser = true;
+    refresh();   // finds the saved file by name among the user presets (also when a factory preset has that name)
+    takeSnapshot();
     return true;
 }
 
