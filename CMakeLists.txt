@@ -87,6 +87,7 @@ if(TAMER_BUILD_TOOLS)
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     if(APPLE)
         target_compile_definitions(TamerHost PRIVATE JUCE_PLUGINHOST_AU=1)
+        target_sources(TamerHost PRIVATE tools/TamerHostAU.cpp)   # Audio Unit offline mode and reset (Audio Toolbox)
         # AU hosting uses AUGenericView (CoreAudioKit), not linked automatically for a console app
         target_link_libraries(TamerHost PRIVATE "-framework CoreAudioKit")
     endif()

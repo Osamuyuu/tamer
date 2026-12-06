@@ -18,15 +18,18 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
-#if JUCE_MAC
- #include <AudioUnit/AudioUnit.h>
-#endif
-
 #include <cmath>
 #include <iostream>
 #include <random>
 
 using namespace juce;
+
+#if JUCE_MAC
+// tools/TamerHostAU.cpp (apart from this file so that the Audio Toolbox headers never meet JUCE's names here);
+// both return the OSStatus of the call
+int tamerHostSetAudioUnitOffline (void* audioUnit, bool offline);
+int tamerHostResetAudioUnit (void* audioUnit);
+#endif
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
@@ -38,11 +41,8 @@ static void setOffline (AudioPluginInstance& inst, bool offline)
     inst.setNonRealtime (offline);
    #if JUCE_MAC
     if (auto* au = inst.getAudioUnitClient())
-    {
-        const UInt32 value = offline ? 1 : 0;
-        AudioUnitSetProperty (au->getAudioUnitHandle(), kAudioUnitProperty_OfflineRender, kAudioUnitScope_Global, 0,
-                              &value, sizeof (value));
-    }
+        if (const int err = tamerHostSetAudioUnitOffline (au->getAudioUnitHandle(), offline); err != 0)
+            say ("setting the Audio Unit's offline-render property failed: error " + String (err));
    #endif
 }
 
@@ -51,7 +51,8 @@ static void hostReset (AudioPluginInstance& inst)
    #if JUCE_MAC
     if (auto* au = inst.getAudioUnitClient())
     {
-        AudioUnitReset (au->getAudioUnitHandle(), kAudioUnitScope_Global, 0);
+        if (const int err = tamerHostResetAudioUnit (au->getAudioUnitHandle()); err != 0)
+            say ("AudioUnitReset failed: error " + String (err));
         return;
     }
    #endif
