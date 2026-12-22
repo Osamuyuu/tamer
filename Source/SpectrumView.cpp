@@ -898,7 +898,7 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     }
     if (steps == 0.0f)
         return;
-    if (ni != wheelHoldNode)
+    if (ni != wheelHoldNode || e.position.getDistanceFrom (wheelHoldPos) > 2.0f)       // (the pointer followed its handle)
     {
         wheelHoldNode = ni;
         wheelHoldPos = e.position;

@@ -2731,6 +2731,15 @@ int main (int mainArgc, char* mainArgv[])
                     ted->mouseDown (evOn (box, { 4.0f, 4.0f }, { 4.0f, 4.0f }, 1, false));
                 expect ("preset: ... a click on the list brings it in", listed ("__p6__"));
             }
+            // the current preset's own file goes: < and > go on from its place in the list
+            for (const int delta : { 1, -1 })
+            {
+                setP ("depth", 4.0f); proc->presets.saveUser ("__p4__");
+                dir.getChildFile ("__p4__.xml").deleteFile();
+                proc->presets.step (delta);
+                expect (String ("preset: ") + (delta > 0 ? ">" : "<") + " from one whose own file is gone (" + name() + ")",
+                        name() == (delta > 0 ? "__p5__" : "__p3__"));
+            }
             for (const char* n : { "__p1__", "__p2__", "__p3__", "__p5__", "__p6__" })
                 dir.getChildFile (String (n) + ".xml").deleteFile();
             proc->presets.refresh();
@@ -2791,6 +2800,16 @@ int main (int mainArgc, char* mainArgv[])
                     v->testNodePos (0).getDistanceFrom (p) > SpectrumView::testNodeRadius() + 5.0f);
             clickButton ("Undo");
             check ("wheel: ... and are one step for Undo", get ("n0_width"), w0, 0.001f);
+            {
+                // the pointer goes after the handle in the middle of the turn: the wheel goes on from there
+                turn (p, 2);
+                const auto q = v->testNodePos (0);
+                v->mouseMove (evOn (v, q, q, 0, false));
+                turn (q, 5);
+                check ("wheel: two notches, the pointer follows the handle, five more: all act", get ("n0_width"), w0 / std::pow (1.15f, 7.0f), 0.005f);
+                clickButton ("Undo");
+                check ("wheel: ... and Undo takes them back", get ("n0_width"), w0, 0.001f);
+            }
             v->mouseMove (evOn (v, p, p, 0, false));
             turn (p, -8);
             check ("wheel: eight notches the other way too", get ("n0_width"), jmin (4.0f, w0 * std::pow (1.15f, 8.0f)), 0.01f);

@@ -155,8 +155,8 @@ void PresetManager::setCurrentFromState (const juce::String& name, bool modified
 }
 
 // Sets every parameter a preset governs once, straight to the preset's value or else to its default, and leaves alone
-// what is there already: a parameter that does not change sends the host nothing, and the audio never runs through a
-// half-loaded preset.
+// what is there already: a parameter that does not change sends the host nothing, and none runs through the defaults on
+// the way to the preset's values.
 void PresetManager::apply (const std::map<juce::String, float>& plainValues)
 {
     for (auto* p : state.processor.getParameters())
@@ -225,7 +225,16 @@ void PresetManager::step (int delta)
 {
     refresh();      // files may have come or gone since the list was read
     const int n = getNumFactory() + userFiles.size();
-    int index = currentIndex < 0 ? 0 : currentIndex;
+    int index = juce::jmax (0, currentIndex);
+    if (currentIndex < 0 && currentIsUser)
+    {
+        // the current preset's own file is gone: on from where its name would be in the list
+        int before = 0;
+        while (before < userFiles.size()
+               && userFiles.getReference (before).getFileNameWithoutExtension().compareNatural (currentName) < 0)
+            ++before;
+        index = getNumFactory() + before - (delta > 0 ? 1 : 0);
+    }
     for (int tries = 0; tries < n; ++tries)
     {
         index = (index + delta + n) % n;

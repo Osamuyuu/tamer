@@ -94,7 +94,8 @@ The audio is that of 1.4.0 bit for bit (58 renders of the test suite compared).
 - Loading a preset sends the host only the parameters that change, once each, and no half-loaded settings. An A/B switch
   no longer sends values that differ by rounding only.
 - `<` / `>` pass over preset files that are gone or broken; opening the list re-reads the folder.
-- Copy, an A/B switch, and loading or saving a preset tell the host that the project has changed.
+- Copy, an A/B switch, and loading or saving a preset tell a VST3 host that the project has changed. (JUCE 9.0.6 does
+  not pass this on to an Audio Unit host.)
 - With Link below 100 % the GR display showed the mean of the two channels; it shows the larger one.
 - A newly opened window no longer shows peaks from the time it was closed. The gear menu and the node menu have the
   theme's look.
