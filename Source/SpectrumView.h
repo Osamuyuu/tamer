@@ -86,6 +86,7 @@ public:
     float testAuditionHz() const { return audHz; }
     float testAuditionWidth() const { return audWidth; }
     juce::String testReadoutText() const { return readoutText; }
+    void testShowNodeMenu (int i, juce::Component* parent) { showNodeMenu (i, parent); }
 
 private:
     struct NodeRefs
@@ -119,12 +120,13 @@ private:
     float tiltDb (float f) const;
     juce::Point<float> nodePos (Curve, int i) const;
     int hitNode (juce::Point<float> p) const;   // on the curve being edited
+    int nodeForPointer (juce::Point<float> p) const;   // the same, but keeps the node the wheel is turning
     bool nearThreshold (juce::Point<float> p) const;
     int nearestGrid (float hz) const;
     static float wheelSteps (const juce::MouseWheelDetails&) noexcept;
     void stopDrag();              // ends whatever the mouse is doing (gestures, Band Listen)
     void resetGrPeak();
-    void showNodeMenu (int i);
+    void showNodeMenu (int i, juce::Component* parentForTesting = nullptr);
     void drawCurve (juce::Graphics&, Curve, bool active) const;
 
     TamerAudioProcessor& proc;
@@ -158,6 +160,8 @@ private:
     juce::String notice;                         // short message at the mouse (no free node)
     juce::Point<float> noticePos;
     int wheelNode = -1, wheelSerial = -1;        // consecutive wheel turns on one node are one undo step
+    int wheelHoldNode = -1;                      // the node the wheel is turning while the pointer stays where it is
+    juce::Point<float> wheelHoldPos;
     Curve wheelCurve = Curve::Amount;
     std::atomic<float>* bypassRaw = nullptr;
 };

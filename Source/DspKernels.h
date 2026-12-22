@@ -2,6 +2,7 @@
 // (make_grid, lin_to_grid_matrix, grid_to_lin_matrix, gauss_smooth_matrix(_warped), sigma bank).
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -46,6 +47,7 @@ struct KernelSet
 
 int fftSizeFor (double fs) noexcept;
 Grid makeGrid (double fs);
-std::unique_ptr<KernelSet> makeKernels (const Grid& grid, float q);
+/** A set takes 5 to 20 ms. shouldStop is asked before each of its 5 to 15 banks; when it says yes, nullptr comes back. */
+std::unique_ptr<KernelSet> makeKernels (const Grid& grid, float q, const std::function<bool()>& shouldStop = {});
 
 } // namespace tamer

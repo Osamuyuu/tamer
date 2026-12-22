@@ -59,6 +59,8 @@ constexpr float kThreshMin = -120.0f, kThreshMax = 0.0f;
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 /** Pretty frequency text: "850 Hz", "1.20 kHz", "12.5 kHz". */
+/** The number with so many decimals; one that rounds to zero has no minus sign ("0.0", not "-0.0"). */
+juce::String fixedText (float v, int decimals);
 juce::String formatHz (float hz);
 
 /** Typed numbers: full-width digits and signs become ASCII, a decimal comma becomes a point. */

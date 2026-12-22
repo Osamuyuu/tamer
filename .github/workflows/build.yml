@@ -39,7 +39,11 @@ jobs:
           cp -R build/Tamer_artefacts/Release/VST3/Tamer.vst3 ~/Library/Audio/Plug-Ins/VST3/
           killall -9 AudioComponentRegistrar || true
           sleep 2
-          lipo -info build/Tamer_artefacts/Release/VST3/Tamer.vst3/Contents/MacOS/Tamer
+          # both binaries must hold both architectures (-info only prints, -verify_arch fails)
+          for b in build/Tamer_artefacts/Release/VST3/Tamer.vst3/Contents/MacOS/Tamer build/Tamer_artefacts/Release/AU/Tamer.component/Contents/MacOS/Tamer; do
+            lipo -info "$b"
+            lipo "$b" -verify_arch arm64 x86_64
+          done
 
       - name: Apple Audio Unit validation (auval)
         run: auval -v aufx Tmr1 Rply
@@ -98,6 +102,12 @@ jobs:
 
       - name: UI snapshot and interaction test
         run: build/TamerUiShot_artefacts/Release/TamerUiShot.exe work_vst3/voice_s44.wav ui_win 4
+
+      - name: Plug-in on a busy CPU (no stall, no hang)
+        run: python tests/win_starve.py build/TamerHost_artefacts/Release/TamerHost.exe build/Tamer_artefacts/Release/VST3/Tamer.vst3 work_starve
+
+      - name: Installer scripts (on copies that install into a temp folder)
+        run: python tests/check_install_bat.py
 
       - name: Package
         shell: pwsh

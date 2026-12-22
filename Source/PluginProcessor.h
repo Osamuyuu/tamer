@@ -102,6 +102,7 @@ private:
     void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int parameterIndex) override;
 
     void switchSlot (int slot);
+    void savedStateChanged();   // tells the host about a change to what is saved that is no parameter
     void applySettings (const juce::ValueTree& tree);   // everything except the pid::isGlobal switches
     void completeState (juce::ValueTree& tree) const;   // parameters a saved state lacks get their defaults
 

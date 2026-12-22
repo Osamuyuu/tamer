@@ -8,6 +8,9 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <string>
+#include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -16,12 +19,35 @@ using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
+#if JUCE_WINDOWS
+std::vector<std::string> toolArguments();     // tools/HostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    StringArray a;
+   #if JUCE_WINDOWS
+    for (const auto& s : toolArguments())
+        a.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        a.add (String::fromUTF8 (argv[i]));
+   #endif
+    return a;
+}
+
+static int picturesNotWritten = 0;
 static void saveImage (const Image& img, const File& f)
 {
     f.deleteFile();
     FileOutputStream os (f);
     PNGImageFormat png;
-    png.writeImageToStream (img, os);
+    if (! os.openedOk() || ! png.writeImageToStream (img, os))
+    {
+        ++picturesNotWritten;
+        say ("  FAIL cannot write " + f.getFullPathName());
+        return;
+    }
     say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
 }
 
@@ -136,9 +162,11 @@ static void findCrampedText (Component& c, LookAndFeel& lf, StringArray& out)
             findCrampedText (*child, lf, out);
 }
 
-int main (int argc, char* argv[])
+int main (int mainArgc, char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
+    const auto argv = commandLine (mainArgc, mainArgv);
+    const int argc = argv.size();
     if (argc < 3) { say ("usage: TamerUiShot in.wav out_prefix [seconds]"); return 1; }
 
     // Everything the test saves (user preset, theme choice) goes to a temp folder, never to the user's real files.
@@ -148,7 +176,7 @@ int main (int argc, char* argv[])
     tamer::PresetManager::setUserDirectoryForTesting (testRoot.getChildFile ("Presets"));
     tamer::ThemeManager::setSettingsFileForTesting (testRoot.getChildFile ("Tamer.settings"));
     say ("test data folder: " + testRoot.getFullPathName());
-    const File inFile { String (argv[1]) };
+    const File inFile { File::getCurrentWorkingDirectory().getChildFile (argv[1]) };
     const String prefix (argv[2]);
     const double seconds = argc > 3 ? String (argv[3]).getDoubleValue() : 6.0;
 
@@ -698,7 +726,8 @@ int main (int argc, char* argv[])
             for (PopupMenu::MenuItemIterator it (m); it.next();)
             {
                 const auto& item = it.getItem();
-                s << (item.isSectionHeader ? "#" : "") << item.text << (item.isTicked ? "*" : "") << "|";
+                s << (item.isSectionHeader ? "#" : "") << (item.isSeparator ? "-" : item.text) << (item.isTicked ? "*" : "")
+                  << (item.isEnabled || item.isSectionHeader || item.isSeparator ? "" : "(disabled)") << "|";
             }
             return s;
         };
@@ -757,7 +786,9 @@ int main (int argc, char* argv[])
         check1 ("theme: window drawn in Sakura", drawnIn (*ed, ThemeId::Sakura) > 0.5f);
         check1 ("theme: gear button at the top right, overlaps nothing (1120 px)", gearPlacedOk (*ed) > 0.5f);
         say ("    menu: " + menuText (*ted));
-        check1 ("theme: menu Theme / Sakura (ticked) / Dark", menuText (*ted) == "#Theme|Sakura*|Dark|");
+        const String versionLine = "-|" + String (JucePlugin_Name) + " " + JucePlugin_VersionString + "(disabled)|";
+        check1 ("theme: menu Theme / Sakura (ticked) / Dark, then the version (cannot be chosen)",
+                menuText (*ted) == "#Theme|Sakura*|Dark|" + versionLine);
         {
             const auto m = ted->createSettingsMenu();
             saveImage (renderMenu (m, ed->getLookAndFeel(), 2), File (prefix + "_menu_sakura.png"));
@@ -779,7 +810,7 @@ int main (int argc, char* argv[])
         check1 ("theme: Dark in window 1", drawnIn (*ed, ThemeId::Dark) > 0.5f);
         check1 ("theme: Dark in window 2 (other instance)", drawnIn (*ed2, ThemeId::Dark) > 0.5f);
         check1 ("theme: choice saved", tamer::ThemeManager::loadSaved() == ThemeId::Dark);
-        check1 ("theme: menu ticks Dark", menuText (*ted) == "#Theme|Sakura|Dark*|");
+        check1 ("theme: menu ticks Dark", menuText (*ted) == "#Theme|Sakura|Dark*|" + versionLine);
         {
             const auto m = ted->createSettingsMenu();
             saveImage (renderMenu (m, ed->getLookAndFeel(), 1), File (prefix + "_menu_dark.png"));
@@ -1136,9 +1167,14 @@ int main (int argc, char* argv[])
                 if (auto* box = knobBox (knob))
                 {
                     box->showEditor();
+                    // as the keyboard does it: Return is a key press of the text field, which then posts a message
                     if (auto* te = box->getCurrentTextEditor())
+                    {
                         te->setText (text, false);
-                    box->hideEditor (false);
+                        te->keyPressed (KeyPress (KeyPress::returnKey));
+                    }
+                    MessageManager::getInstance()->runDispatchLoopUntil (20);
+                    expect ("value box: Return closes the box (\"" + text + "\")", ! box->isBeingEdited());
                 }
             };
             type (5, "");
@@ -1289,7 +1325,7 @@ int main (int argc, char* argv[])
             check ("reset: silence in gives silence out after reset() (peak)", peak, 0.0f, 0.0f);
 
             // ... and what follows is what a freshly prepared instance gives
-            TamerAudioProcessor fresh;
+            auto freshOwner = std::make_unique<TamerAudioProcessor>();   auto& fresh = *freshOwner;   // (not on the stack: it is large)
             fresh.setPlayConfigDetails (nCh, nCh, sr, block);
             setN (fresh, "autogain", 1.0f);
             fresh.prepareToPlay (sr, block);
@@ -1426,7 +1462,7 @@ int main (int argc, char* argv[])
 
                 // a reset long after the switch is not part of it: it clears as always
                 {
-                    TamerAudioProcessor x;
+                    auto xOwner = std::make_unique<TamerAudioProcessor>();   auto& x = *xOwner;   // (not on the stack: it is large)
                     x.setPlayConfigDetails (nCh, nCh, sr, block);
                     setN (x, "depth", 9.0f);
                     x.prepareToPlay (sr, block);
@@ -1514,7 +1550,7 @@ int main (int argc, char* argv[])
         // has finished after the swap (keeping each one for a second held some 30 sets while Q automation played).
         say ("real-time Q automation:");
         {
-            TamerAudioProcessor r;
+            auto rOwner = std::make_unique<TamerAudioProcessor>();   auto& r = *rOwner;   // (not on the stack: it is large)
             r.setPlayConfigDetails (nCh, nCh, sr, block);
             setN (r, "depth", 10.0f);
             r.prepareToPlay (sr, block);
@@ -1573,7 +1609,7 @@ int main (int argc, char* argv[])
 
         // audio arriving before prepareToPlay, and empty blocks
         {
-            TamerAudioProcessor fresh;
+            auto freshOwner = std::make_unique<TamerAudioProcessor>();   auto& fresh = *freshOwner;   // (not on the stack: it is large)
             fresh.setPlayConfigDetails (nCh, nCh, sr, block);
             AudioBuffer<float> buf (nCh, block);
             MidiBuffer midi;
@@ -1601,14 +1637,14 @@ int main (int argc, char* argv[])
         {
             for (double rate : { 3000.0, 6000.0, 7999.0, 8000.0, 44100.0, 192000.0 })
             {
-                TamerAudioProcessor pr;
+                auto prOwner = std::make_unique<TamerAudioProcessor>();   auto& pr = *prOwner;   // (not on the stack: it is large)
                 pr.setPlayConfigDetails (1, 1, rate, block);
                 pr.prepareToPlay (rate, block);
                 const int above = pr.engine.getLatencySamples() / 2, bins = pr.engine.getHarmonicGuardBins();
                 expect ("rates: at " + String (rate, 0) + " Hz the harmonic guard reads " + String (bins) + " bins, the spectrum has "
                             + String (above) + " above DC", bins >= 1 && bins <= above);
             }
-            TamerAudioProcessor z;
+            auto zOwner = std::make_unique<TamerAudioProcessor>();   auto& z = *zOwner;   // (not on the stack: it is large)
             z.setPlayConfigDetails (nCh, nCh, 0.0, block);
             z.prepareToPlay (0.0, block);
             check ("rates: prepared with 0 Hz, it runs at 44.1 kHz (Hz)", (float) z.engine.getSampleRate(), 44100.0f, 0.0f);
@@ -1638,7 +1674,7 @@ int main (int argc, char* argv[])
         if (nCh == 2)
         {
             say ("link:");
-            TamerAudioProcessor lp;
+            auto lpOwner = std::make_unique<TamerAudioProcessor>();   auto& lp = *lpOwner;   // (not on the stack: it is large)
             lp.setPlayConfigDetails (2, 2, sr, block);
             setN (lp, "link", 30.0f);
             setN (lp, "depth", 12.0f);
@@ -1687,7 +1723,7 @@ int main (int argc, char* argv[])
             MemoryBlock mb;
             proc->getStateInformation (mb);
             {
-                TamerAudioProcessor other;
+                auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
                 other.setStateInformation (mb.getData(), (int) mb.getSize());
                 check ("state: depth round trip", getN (other, "depth"), 9.5f, 0.01f);
                 check ("state: the curve tab being edited is saved", (float) other.uiCurveMode, 1.0f, 0.0f);
@@ -1724,7 +1760,7 @@ int main (int argc, char* argv[])
                 }
                 MemoryBlock old;
                 StateAccess::copyXmlToBinary (*xml, old);
-                TamerAudioProcessor target;
+                auto targetOwner = std::make_unique<TamerAudioProcessor>();   auto& target = *targetOwner;   // (not on the stack: it is large)
                 setN (target, "s0_on", 1.0f);
                 setN (target, "s0_amt", 80.0f);
                 setN (target, "sc", 1.0f);
@@ -1751,7 +1787,7 @@ int main (int argc, char* argv[])
                 MemoryBlock nb;
                 if (x2 != nullptr)
                     StateAccess::copyXmlToBinary (*x2, nb);
-                TamerAudioProcessor target;
+                auto targetOwner = std::make_unique<TamerAudioProcessor>();   auto& target = *targetOwner;   // (not on the stack: it is large)
                 target.setStateInformation (nb.getData(), (int) nb.getSize());
                 expect ("state: value=\"nan\" does not make Output NaN", ! isBad (getN (target, "output")));
 
@@ -1789,7 +1825,7 @@ int main (int argc, char* argv[])
                 // saved with the session and opened again: still the user preset, not the factory one of that name
                 MemoryBlock mb;
                 proc->getStateInformation (mb);
-                TamerAudioProcessor other;
+                auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
                 other.setStateInformation (mb.getData(), (int) mb.getSize());
                 expect ("preset: ... and still after the session is saved and opened again",
                         other.presets.getCurrentIndex() == idx && other.presets.getCurrentName() == factoryName);
@@ -1803,7 +1839,7 @@ int main (int argc, char* argv[])
 
             // another instance saves a preset that sorts in front of this one's
             {
-                TamerAudioProcessor other;
+                auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
                 setP ("depth", 7.5f);
                 proc->presets.saveUser ("__bbb__");
                 other.presets.saveUser ("__aaa__");
@@ -2199,7 +2235,7 @@ int main (int argc, char* argv[])
 
             // the band is heard, the rest is not
             {
-                TamerAudioProcessor pr;
+                auto prOwner = std::make_unique<TamerAudioProcessor>();   auto& pr = *prOwner;   // (not on the stack: it is large)
                 pr.setPlayConfigDetails (nCh, nCh, sr, block);
                 setN (pr, "depth", 0.0f);
                 pr.prepareToPlay (sr, block);
@@ -2305,7 +2341,7 @@ int main (int argc, char* argv[])
 
             // the engine lets go by itself when nobody keeps asking (editor gone, mouse-up lost)
             {
-                TamerAudioProcessor pr;
+                auto prOwner = std::make_unique<TamerAudioProcessor>();   auto& pr = *prOwner;   // (not on the stack: it is large)
                 pr.setPlayConfigDetails (nCh, nCh, sr, block);
                 setN (pr, "depth", 0.0f);
                 pr.prepareToPlay (sr, block);
@@ -2466,7 +2502,7 @@ int main (int argc, char* argv[])
                 setP ("target", 2.0f);
                 MemoryBlock mb;
                 proc->getStateInformation (mb);
-                TamerAudioProcessor other;
+                auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
                 other.setStateInformation (mb.getData(), (int) mb.getSize());
                 check ("process: saved with the session", getN (other, "target"), 2.0f, 0.0f);
                 proc->selectSlot (1);
@@ -2483,7 +2519,7 @@ int main (int argc, char* argv[])
 
             // a mono track: nothing to choose
             {
-                TamerAudioProcessor mono;
+                auto monoOwner = std::make_unique<TamerAudioProcessor>();   auto& mono = *monoOwner;   // (not on the stack: it is large)
                 mono.setPlayConfigDetails (1, 1, sr, block);
                 mono.prepareToPlay (sr, block);
                 std::unique_ptr<AudioProcessorEditor> me (mono.createEditor());
@@ -2499,9 +2535,444 @@ int main (int argc, char* argv[])
                 expect ("process: disabled on a mono track", found && ! enabled);
             }
         }
+        //======================================================================
+        // New in 1.4.1
+        // counts what a host is told: gestures, changes per parameter, and "something else that is saved has changed"
+        struct HostSide : AudioProcessorListener
+        {
+            int begins = 0, ends = 0, stateChanged = 0;
+            std::map<int, int> changes;
+            void clear() { begins = ends = stateChanged = 0; changes.clear(); }
+            void audioProcessorParameterChanged (AudioProcessor*, int i, float) override { ++changes[i]; }
+            void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { stateChanged += d.nonParameterStateChanged ? 1 : 0; }
+            void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int) override { ++begins; }
+            void audioProcessorParameterChangeGestureEnd (AudioProcessor*, int) override { ++ends; }
+        } host;
+
+        say ("kernel builder:");
+        {
+            const auto grid = tamer::makeGrid (44100.0);
+            int asked = 0;
+            const auto stopped = tamer::makeKernels (grid, 100.0f, [&asked] { return ++asked == 3; });
+            expect ("builder: a build that is told to stop returns nothing, at the bank it was told at", stopped == nullptr && asked == 3);
+            asked = 0;
+            const auto whole = tamer::makeKernels (grid, 100.0f, [&asked] { ++asked; return false; });
+            expect ("builder: ... and one that is not gives the whole set (" + String (asked) + " banks)",
+                    whole != nullptr && asked == 15 && whole->Kn.size() == 15 && whole->Kw.size() == 15);
+
+            // preparing again (a host does it at every start) while the builder is at work on a new Q
+            auto rOwner = std::make_unique<TamerAudioProcessor>();   auto& r = *rOwner;   // (not on the stack: it is large)
+            r.setPlayConfigDetails (nCh, nCh, sr, block);
+            r.prepareToPlay (sr, block);
+            AudioBuffer<float> buf (nCh, block);
+            MidiBuffer midi;
+            double longest = 0.0;
+            for (int k = 0; k < 20; ++k)
+            {
+                for (int b = 0; b < 3; ++b)
+                {
+                    setN (r, "q", (float) ((k * 37 + b * 11) % 100));
+                    buf.clear();
+                    r.processBlock (buf, midi);
+                    Thread::sleep (12);
+                }
+                const double t0 = Time::getMillisecondCounterHiRes();
+                r.prepareToPlay (sr, block);
+                longest = jmax (longest, Time::getMillisecondCounterHiRes() - t0);
+            }
+            expect ("builder: 20 times prepared again while it builds, the longest took " + String (longest, 1) + " ms (under 1 s)", longest < 1000.0);
+        }
+
+        say ("GR display with Link below 100 %:");
+        if (nCh == 2)
+        {
+            // the left channel has the sound, the right one is silent: with Link 0 only the left one is cut
+            auto displayed = [&] (float target)
+            {
+                auto rOwner = std::make_unique<TamerAudioProcessor>();   auto& r = *rOwner;   // (not on the stack: it is large)
+                r.setPlayConfigDetails (2, 2, sr, block);
+                setN (r, "depth", 12.0f);
+                setN (r, "link", 0.0f);
+                setN (r, "target", target);
+                r.prepareToPlay (sr, block);
+                AudioBuffer<float> buf (2, block);
+                MidiBuffer midi;
+                for (int pos = 0; pos + block <= jmin (len, 80 * block); pos += block)
+                {
+                    buf.clear();
+                    buf.copyFrom (0, 0, in, 0, pos, block);
+                    r.processBlock (buf, midi);
+                }
+                auto f = std::make_unique<tamer::DisplayFrame>();
+                r.engine.fetchDisplay (*f);
+                return f;
+            };
+            const auto both = displayed (0.0f), left = displayed (1.0f);
+            float largest = 0.0f, worst = 0.0f;
+            for (int i = 0; i < both->G; ++i)
+            {
+                largest = jmax (largest, left->redPeakDb[i]);
+                worst = jmax (worst, std::abs (both->redPeakDb[i] - left->redPeakDb[i]), std::abs (both->redDb[i] - left->redDb[i]));
+            }
+            expect ("gr/link: the left channel is cut (" + String (largest, 2) + " dB)", largest > 1.0f);
+            check ("gr/link: with a silent right channel the display shows the whole cut, not half of it (largest difference, dB)", worst, 0.0f, 0.01f);
+        }
+
+        say ("text typed into a host's own field:");
+        {
+            auto textValue = [&] (const char* id, const String& t)
+            {
+                auto* p = proc->apvts.getParameter (id);
+                return p->convertFrom0to1 (p->getValueForText (t));
+            };
+            const std::pair<const char*, float> odd[] = { { "depth", 11.0f }, { "mix", 40.0f }, { "n0_freq", 3000.0f }, { "s0_amt", -20.0f }, { "stmode", 1.0f }, { "target", 2.0f } };
+            for (auto& o : odd)
+            {
+                setP (o.first, o.second);
+                const float now = get (o.first);
+                for (const char* t : { "abc", "", "-" })
+                    check ("host text: \"" + String (t) + "\" leaves " + o.first + " where it is", textValue (o.first, t), now, 0.001f);
+            }
+            check ("host text: Threshold \"30\" is -30 dB", textValue ("thresh", "30"), -30.0f, 0.01f);
+            check ("host text: Threshold \"-45,5\" is -45.5 dB", textValue ("thresh", "-45,5"), -45.5f, 0.01f);
+            check ("host text: Stereo Mode \" mid/side \" is Mid/Side", textValue ("stmode", " mid/side "), 1.0f, 0.0f);
+            check ("host text: Stereo Mode \"Stereo\" is Stereo", textValue ("stmode", "Stereo"), 0.0f, 0.0f);
+            check ("host text: Node Type \"high cut\" is High Cut", textValue ("n0_type", "high cut"), 2.0f, 0.0f);
+            check ("host text: Freq \"2,5k\" is 2.5 kHz", textValue ("n0_freq", "2,5k"), 2500.0f, 1.0f);
+            auto* out = proc->apvts.getParameter ("output");
+            setP ("output", -0.04f);
+            expect ("value text: Output -0.04 dB reads 0.0 dB (" + out->getCurrentValueAsText() + ")", out->getCurrentValueAsText() == "0.0 dB");
+            setP ("output", -0.06f);
+            expect ("value text: Output -0.06 dB reads -0.1 dB (" + out->getCurrentValueAsText() + ")", out->getCurrentValueAsText() == "-0.1 dB");
+            expect ("value text: 0 below zero has no minus sign", tamer::fixedText (-1.9e-15f, 1) == "0.0" && tamer::fixedText (-0.04f, 1) == "0.0"
+                                                                      && tamer::fixedText (-0.06f, 1) == "-0.1" && tamer::fixedText (-10.0f, 0) == "-10");
+            int labels = 0, named = 0;
+            for (auto* p : proc->getParameters())
+            {
+                labels += p->getLabel().isNotEmpty() ? 1 : 0;
+                for (int i = 0; i <= 10; ++i)
+                {
+                    const auto t = p->getText ((float) i / 10.0f, 100);
+                    named += t.startsWith ("-0 ") || t.startsWith ("-0.0 ") || t.startsWith ("-0.00 ") ? 1 : 0;
+                }
+            }
+            check ("units: no parameter gives its unit a second time (labels)", (float) labels, 0.0f, 0.0f);
+            check ("value text: no parameter reads -0 anywhere", (float) named, 0.0f, 0.0f);
+            for (auto* p : proc->getParameters())
+                p->setValueNotifyingHost (p->getDefaultValue());
+            proc->presets.load (0);
+        }
+
+        say ("presets, what the host is told:");
+        {
+            proc->presets.load (0);
+            proc->undoManager.clearUndoHistory();
+            proc->addListener (&host);
+            host.clear();
+            proc->presets.load (1);   // Depth and Sensitivity differ from the defaults, nothing else
+            check ("preset: a load sends the parameters that change and no others", (float) host.changes.size(), 2.0f, 0.0f);
+            expect ("preset: ... each once, in one gesture of its own", host.begins == 2 && host.ends == 2
+                        && std::all_of (host.changes.begin(), host.changes.end(), [] (auto& c) { return c.second == 1; }));
+            expect ("preset: ... and the change of the preset's name is told too", host.stateChanged >= 1);
+            check ("preset: ... Depth", get ("depth"), 3.5f, 0.001f);
+            check ("preset: ... Sensitivity", get ("sens"), 45.0f, 0.001f);
+            expect ("preset: ... not marked as changed", ! proc->presets.isModified());
+            host.clear();
+            proc->presets.load (1);
+            expect ("preset: loading it again sends no parameter", host.changes.empty() && host.begins == 0);
+            proc->undoManager.undo();
+            check ("preset: Undo takes the whole load back", get ("depth"), 6.0f, 0.001f);
+            check ("preset: ... in one step", get ("sens"), 50.0f, 0.001f);
+
+            // the list: < and > pass over files that are gone or are no presets
+            proc->presets.load (0);
+            setP ("depth", 1.0f); proc->presets.saveUser ("__p1__");
+            setP ("depth", 2.0f); proc->presets.saveUser ("__p2__");
+            setP ("depth", 3.0f); proc->presets.saveUser ("__p3__");
+            setP ("depth", 4.0f); proc->presets.saveUser ("__p4__");
+            const auto dir = tamer::PresetManager::getUserDirectory();
+            auto name = [&] { return proc->presets.getCurrentName(); };
+            proc->presets.load (proc->presets.getNames().indexOf ("__p1__"));
+            dir.getChildFile ("__p2__.xml").replaceWithText ("this is no preset");
+            proc->presets.step (1);
+            expect ("preset: > passes over a file that is no preset (" + name() + ")", name() == "__p3__");
+            proc->presets.step (-1);
+            expect ("preset: < too (" + name() + ")", name() == "__p1__");
+            proc->presets.step (1);
+            dir.getChildFile ("__p4__.xml").deleteFile();
+            dir.getChildFile ("__p5__.xml").deleteFile();
+            {
+                auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
+                setN (other, "depth", 5.0f);
+                other.presets.saveUser ("__p5__");
+            }
+            proc->presets.step (1);
+            expect ("preset: > passes over one that is gone and finds one saved elsewhere (" + name() + ")", name() == "__p5__");
+            check ("preset: ... with its settings", get ("depth"), 5.0f, 0.001f);
+            proc->presets.step (1);
+            check ("preset: > after the last one goes to the first", (float) proc->presets.getCurrentIndex(), 0.0f, 0.0f);
+            {
+                ComboBox* box = nullptr;
+                for (auto* c : ed->getChildren())
+                    if (auto* cb = dynamic_cast<ComboBox*> (c); cb != nullptr && cb->getNumItems() >= 7)
+                        box = cb;
+                auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
+                other.presets.saveUser ("__p6__");
+                auto listed = [&] (const String& n)
+                {
+                    for (int i = 0; box != nullptr && i < box->getNumItems(); ++i)
+                        if (box->getItemText (i) == n)
+                            return true;
+                    return false;
+                };
+                ted->testTick();
+                expect ("preset: (a preset saved in another window is not in the list yet)", ! listed ("__p6__"));
+                if (box != nullptr)
+                    ted->mouseDown (evOn (box, { 4.0f, 4.0f }, { 4.0f, 4.0f }, 1, false));
+                expect ("preset: ... a click on the list brings it in", listed ("__p6__"));
+            }
+            for (const char* n : { "__p1__", "__p2__", "__p3__", "__p5__", "__p6__" })
+                dir.getChildFile (String (n) + ".xml").deleteFile();
+            proc->presets.refresh();
+            proc->presets.load (0);
+        }
+
+        say ("changes that are no parameter:");
+        {
+            proc->selectSlot (0);
+            proc->presets.load (0);
+            proc->copyActiveToOther();
+            host.clear();
+            proc->copyActiveToOther();
+            check ("host: Copy is told to the host", (float) host.stateChanged, 1.0f, 0.0f);
+            proc->undoManager.undo();
+            check ("host: ... and its Undo", (float) host.stateChanged, 2.0f, 0.0f);
+            host.clear();
+            proc->selectSlot (1);
+            check ("host: a switch to B with the same settings is told to the host", (float) host.stateChanged, 1.0f, 0.0f);
+            expect ("host: ... and sends no parameter", host.changes.empty());
+            proc->undoManager.undo();
+            check ("host: ... and its Undo", (float) host.stateChanged, 2.0f, 0.0f);
+            host.clear();
+            proc->presets.saveUser ("__host__");
+            check ("host: saving a preset is told to the host", (float) host.stateChanged, 1.0f, 0.0f);
+            tamer::PresetManager::getUserDirectory().getChildFile ("__host__.xml").deleteFile();
+            proc->presets.refresh();
+            proc->presets.load (0);
+            host.clear();
+            userDrag ({ cx, v->testYForDb (-90.0f) }, { cx, v->testYForDb (-70.0f) });
+            expect ("host: a drag is told by its parameter alone", host.stateChanged == 0 && ! host.changes.empty());
+            expect ("host: no gesture is left open", host.begins == host.ends);
+            proc->removeListener (&host);
+            proc->presets.load (0);
+        }
+
+        say ("wheel with the pointer at rest:");
+        {
+            // The handle of a cut or shelf slides away from under the pointer as its width changes. After every wheel event
+            // JUCE sends a mouse move at the same place.
+            const float notch = 0.5f * 120.0f / 256.0f;
+            auto turn = [&] (Point<float> p, int notches)
+            {
+                for (int k = 0; k < std::abs (notches); ++k)
+                {
+                    userWheel (v, p, 0.0f, notches > 0 ? notch : -notch);
+                    v->mouseMove (evOn (v, p, p, 0, false));
+                }
+            };
+            proc->presets.load (0);
+            proc->undoManager.clearUndoHistory();
+            const auto p = v->testNodePos (0);
+            v->mouseMove (evOn (v, p, p, 0, false));
+            const float w0 = get ("n0_width");
+            turn (p, 6);
+            check ("wheel: six notches on the Low Cut at one place all act", get ("n0_width"), w0 / std::pow (1.15f, 6.0f), 0.005f);
+            expect ("wheel: ... although its handle has moved away (" + String (v->testNodePos (0).getDistanceFrom (p), 1) + " px)",
+                    v->testNodePos (0).getDistanceFrom (p) > SpectrumView::testNodeRadius() + 5.0f);
+            clickButton ("Undo");
+            check ("wheel: ... and are one step for Undo", get ("n0_width"), w0, 0.001f);
+            v->mouseMove (evOn (v, p, p, 0, false));
+            turn (p, -8);
+            check ("wheel: eight notches the other way too", get ("n0_width"), jmin (4.0f, w0 * std::pow (1.15f, 8.0f)), 0.01f);
+            const float w1 = get ("n0_width");
+            const Point<float> away { p.x + 30.0f, p.y + 40.0f };
+            v->mouseMove (evOn (v, away, away, 0, false));
+            userWheel (v, away, 0.0f, notch);
+            check ("wheel: with the pointer moved away the node is let go", get ("n0_width"), w1, 0.0001f);
+            v->mouseMove (evOn (v, p, p, 0, false));
+            userWheel (v, p, 0.0f, notch);
+            check ("wheel: ... and is not picked up again where its handle no longer is", get ("n0_width"), w1, 0.0001f);
+            clickButton ("Undo");
+
+            // the neighbour under the pointer does not take the wheel over in the middle of a turn
+            proc->presets.load (0);
+            {
+                const auto q = v->testNodePos (0);
+                setP ("n2_on", 1.0f);
+                setP ("n2_type", 0.0f);
+                setP ("n2_amt", 100.0f);
+                v->mouseMove (evOn (v, q, q, 0, false));
+                userWheel (v, q, 0.0f, notch);
+                v->mouseMove (evOn (v, q, q, 0, false));
+                setP ("n2_freq", get ("n0_freq") * std::sqrt (2.0f));   // a bell right where the pointer rests
+                const float bell = get ("n2_width"), cut = get ("n0_width");
+                turn (q, 3);
+                check ("wheel: a node that lies under the resting pointer does not take over", get ("n2_width"), bell, 0.0001f);
+                check ("wheel: ... the one being turned keeps turning", get ("n0_width"), cut / std::pow (1.15f, 3.0f), 0.005f);
+            }
+
+            proc->presets.load (0);
+            v->setCurve (SpectrumView::Curve::Sens);
+            setP ("s0_on", 1.0f);
+            setP ("s0_type", 2.0f);
+            setP ("s0_freq", 3000.0f);
+            const auto s = v->testSensNodePos (0);
+            const float sw = get ("s0_width");
+            v->mouseMove (evOn (v, s, s, 0, false));
+            turn (s, 6);
+            check ("wheel: six notches on a Sensitivity High Shelf all act", get ("s0_width"), sw / std::pow (1.15f, 6.0f), 0.005f);
+            v->mouseExit (evOn (v, s, s, 0, false));
+            v->setCurve (SpectrumView::Curve::Amount);
+            setP ("s0_on", 0.0f);
+            proc->presets.load (0);
+            settle();
+        }
+
+        say ("menus:");
+        for (int theme = 1; theme <= 2; ++theme)
+        {
+            ted->settingsMenuChosen (theme);
+            settle();
+            const String in_ = theme == 1 ? " (Sakura)" : " (Dark)";
+            // Opened inside a component that is on no screen and has JUCE's default look: nothing appears on the desktop of
+            // whoever runs this, and only the menu's own look can give it the theme's colours there.
+            for (int which = 0; which < 2; ++which)
+            {
+                Component stage;
+                stage.setSize (ed->getWidth(), ed->getHeight());
+                const int before = Desktop::getInstance().getNumComponents();
+                if (which == 0)
+                    ted->showSettingsMenu (&stage);
+                else
+                    v->testShowNodeMenu (0, &stage);
+                int menus = 0, themed = 0;
+                for (auto* c : stage.getChildren())
+                    if (c->getName() == "menu")
+                    {
+                        ++menus;
+                        themed += &c->getLookAndFeel() == &ed->getLookAndFeel() ? 1 : 0;
+                    }
+                expect (String (which == 0 ? "menu: the gear menu" : "menu: a node's menu") + " comes up in the theme's look" + in_, menus == 1 && themed == 1);
+                check ("menu: ... with no window on the desktop", (float) (Desktop::getInstance().getNumComponents() - before), 0.0f, 0.0f);
+                PopupMenu::dismissAllActiveMenus();
+                settle();
+            }
+        }
+        ted->settingsMenuChosen (1);
+        settle();
+
+        say ("keyboard:");
+        {
+            std::function<int (Component&)> keepers = [&keepers] (Component& c)
+            {
+                int n = (dynamic_cast<Button*> (&c) != nullptr || dynamic_cast<ComboBox*> (&c) != nullptr) && c.getWantsKeyboardFocus() ? 1 : 0;
+                for (auto* child : c.getChildren())
+                    n += keepers (*child);
+                return n;
+            };
+            check ("keyboard: buttons and lists that keep it after a click", (float) keepers (*ed), 0.0f, 0.0f);
+            ted->settingsMenuChosen (2);
+            settle();
+            check ("keyboard: ... after a change of theme", (float) keepers (*ed), 0.0f, 0.0f);
+            ted->settingsMenuChosen (1);
+            settle();
+            KeyboardFocusTraverser focus;
+            auto* first = focus.getDefaultComponent (ed.get());
+            expect ("keyboard: a click on the background gives it to no button and no list",
+                    dynamic_cast<Button*> (first) == nullptr && dynamic_cast<ComboBox*> (first) == nullptr);
+            expect ("keyboard: a click in the display gives it to nothing in there", focus.getDefaultComponent (v) == nullptr);
+
+            // the other two ways out of a value box
+            if (auto* box = knobBox (0))
+            {
+                box->showEditor();
+                if (auto* te = box->getCurrentTextEditor())
+                {
+                    te->setText ("8.5", false);
+                    te->focusLost (Component::focusChangedByMouseClick);
+                }
+                MessageManager::getInstance()->runDispatchLoopUntil (20);
+                check ("keyboard: a typed value is taken when the box loses the keyboard", get ("depth"), 8.5f, 0.001f);
+                expect ("keyboard: ... and shown (" + box->getText() + ")", box->getText() == "8.5 dB");
+                box->showEditor();
+                if (auto* te = box->getCurrentTextEditor())
+                {
+                    te->setText ("2", false);
+                    te->keyPressed (KeyPress (KeyPress::escapeKey));
+                }
+                MessageManager::getInstance()->runDispatchLoopUntil (20);
+                check ("keyboard: Escape leaves the value", get ("depth"), 8.5f, 0.001f);
+            }
+            proc->presets.load (0);
+        }
+
+        say ("a newly opened window:");
+        {
+            ed.reset();
+            auto rOwner = std::make_unique<TamerAudioProcessor>();   auto& r = *rOwner;   // (not on the stack: it is large)
+            auto layout = r.getBusesLayout();
+            const bool withSc = layout.inputBuses.size() > 1;
+            if (withSc)
+            {
+                layout.inputBuses.getReference (0) = layout.outputBuses.getReference (0) = AudioChannelSet::stereo();
+                layout.inputBuses.getReference (1) = AudioChannelSet::stereo();
+                expect ("window: (stereo with a sidechain)", r.setBusesLayout (layout));
+            }
+            r.setRateAndBufferSizeDetails (sr, block);
+            setN (r, "sc", 1.0f);
+            r.prepareToPlay (sr, block);
+            AudioBuffer<float> buf (r.getTotalNumInputChannels(), block);
+            MidiBuffer midi;
+            auto feed = [&] (int blocks, float level, float scLevel)
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    for (int c = 0; c < buf.getNumChannels(); ++c)
+                        for (int i = 0; i < block; ++i)
+                            buf.setSample (c, i, (c < 2 ? level : scLevel) * (float) std::sin (0.1 * (b * block + i)));
+                    r.processBlock (buf, midi);
+                }
+            };
+            feed (40, 0.9f, 0.9f);      // loud while no window is open, then quiet
+            feed (12, 0.01f, 0.0f);
+            std::unique_ptr<AudioProcessorEditor> we (r.createEditor());
+            we->setSize (1120, 680);
+            auto* wt = dynamic_cast<TamerAudioProcessorEditor*> (we.get());
+            MeterView* mv = nullptr;
+            SpectrumView* wv = nullptr;
+            for (auto* c : we->getChildren())
+            {
+                if (auto* m = dynamic_cast<MeterView*> (c))      mv = m;
+                if (auto* s = dynamic_cast<SpectrumView*> (c))   wv = s;
+            }
+            expect ("window: meters and display found", mv != nullptr && wv != nullptr && wt != nullptr);
+            if (mv != nullptr && wv != nullptr && wt != nullptr)
+            {
+                wt->testTick();
+                expect ("window: the meters do not start with a peak from before it was open (" + String (mv->testLevel (0), 1) + " / "
+                            + String (mv->testHold (0), 1) + " dB)", mv->testLevel (0) < -30.0f && mv->testHold (0) < -30.0f
+                                                                         && mv->testLevel (2) < -30.0f && mv->testHold (2) < -30.0f);
+                expect ("window: ... and the sidechain line does not say it detects", ! withSc || wv->getSidechainStatus() == SpectrumView::ScStatus::Silent);
+                feed (4, 0.01f, 0.01f);
+                wt->testTick();
+                check ("window: what plays now is shown (dB)", mv->testLevel (0), -40.0f, 0.5f);
+                expect ("window: ... and a sidechain signal", ! withSc || wv->getSidechainStatus() == SpectrumView::ScStatus::Active);
+            }
+        }
 #endif
     }
 
+    fails += picturesNotWritten;
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
 
     ed.reset();

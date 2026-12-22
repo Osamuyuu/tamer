@@ -158,7 +158,7 @@ void SpectrumView::setCurve (Curve c)
     amountButton.setToggleState (c == Curve::Amount, juce::dontSendNotification);
     sensButton.setToggleState (c == Curve::Sens, juce::dontSendNotification);
     hoverNode = -1;
-    wheelNode = -1;
+    wheelNode = wheelHoldNode = -1;
     notice.clear();
     repaint();
 }
@@ -277,6 +277,21 @@ int SpectrumView::hitNode (juce::Point<float> p) const
         }
     }
     return best;
+}
+
+// The handle of a cut or shelf node sits at its corner and moves sideways when the width changes. The node the wheel
+// started on stays the wheel's node until the pointer really moves away or onto another handle. (JUCE sends a mouse move
+// after every wheel event, at the position the pointer had already: that is no move.)
+int SpectrumView::nodeForPointer (juce::Point<float> p) const
+{
+    const int hit = hitNode (p);
+    if (wheelHoldNode >= 0 && wheelHoldNode < numNodes (curve) && plain (refs (curve, wheelHoldNode).on) >= 0.5f)
+    {
+        const float d = p.getDistanceFrom (wheelHoldPos);
+        if (d <= 2.0f || (hit < 0 && d < kNodeRadius + 5.0f))
+            return wheelHoldNode;
+    }
+    return hit;
 }
 
 bool SpectrumView::nearThreshold (juce::Point<float> p) const
@@ -687,7 +702,9 @@ void SpectrumView::mouseMove (const juce::MouseEvent& e)
     mousePos = e.position;
     if (notice.isNotEmpty() && e.position.getDistanceFrom (noticePos) > 12.0f)
         notice.clear();
-    hoverNode = hitNode (e.position);
+    hoverNode = nodeForPointer (e.position);
+    if (hoverNode != wheelHoldNode)
+        wheelHoldNode = -1;
     hoverThresh = hoverNode < 0 && nearThreshold (e.position);
     setMouseCursor (hoverNode >= 0 ? juce::MouseCursor::DraggingHandCursor
                   : hoverThresh   ? juce::MouseCursor::UpDownResizeCursor
@@ -697,7 +714,7 @@ void SpectrumView::mouseMove (const juce::MouseEvent& e)
 void SpectrumView::mouseExit (const juce::MouseEvent&)
 {
     mouseInside = false;
-    hoverNode = -1;
+    hoverNode = wheelHoldNode = -1;
     hoverThresh = false;
     notice.clear();
 }
@@ -706,7 +723,7 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
 {
     mousePos = e.position;
     notice.clear();
-    wheelNode = -1;
+    wheelNode = wheelHoldNode = -1;
     if (drag != Drag::None)
         stopDrag();   // a press while something is still held (its mouse-up never arrived)
     const int ni = hitNode (e.position);
@@ -873,7 +890,7 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
         return;
     }
 
-    const int ni = hitNode (e.position);
+    const int ni = nodeForPointer (e.position);
     if (ni < 0)
     {
         Component::mouseWheelMove (e, w);
@@ -881,6 +898,11 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     }
     if (steps == 0.0f)
         return;
+    if (ni != wheelHoldNode)
+    {
+        wheelHoldNode = ni;
+        wheelHoldPos = e.position;
+    }
 
     auto* p = refs (curve, ni).width;
     // a wheel turn has no mouse-down: it starts its own undo step, further turns on the same node join it
@@ -896,7 +918,7 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     wheelSerial = proc.getUndoSerial();
 }
 
-void SpectrumView::showNodeMenu (int i)
+void SpectrumView::showNodeMenu (int i, juce::Component* parentForTesting)
 {
     const Curve c = curve;
     const int type = juce::roundToInt (plain (refs (c, i).type));
@@ -906,9 +928,13 @@ void SpectrumView::showNodeMenu (int i)
         m.addItem (t + 1, names[t], true, type == t);
     m.addSeparator();
     m.addItem (4, ko (u8"노드 삭제"));
+    m.setLookAndFeel (&getLookAndFeel());   // the menu is a window of its own: without this it comes up in JUCE's default look
 
+    auto options = juce::PopupMenu::Options().withTargetComponent (this).withMousePosition();
+    if (parentForTesting != nullptr)
+        options = options.withParentComponent (parentForTesting);
     juce::Component::SafePointer<SpectrumView> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+    m.showMenuAsync (options,
                      [safe, c, i] (int r)
                      {
                          if (safe == nullptr || r == 0)

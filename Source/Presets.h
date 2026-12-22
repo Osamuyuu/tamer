@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace tamer
@@ -33,13 +34,14 @@ public:
 
     /** Called around a load, which sets many parameters (the processor makes it one undo step). */
     std::function<void()> onBeginLoad, onEndLoad;
+    /** Called after a load or a save: the current preset's name is part of the session, but no parameter. */
+    std::function<void()> onCurrentChanged;
 
     static juce::File getUserDirectory();
     static void setUserDirectoryForTesting (const juce::File&);   // keeps the user's real presets untouched
 
 private:
-    void resetToDefaults();
-    void setPlain (const juce::String& id, float value);
+    void apply (const std::map<juce::String, float>& plainValues);
     int indexOfUser (const juce::String& name) const;
     void takeSnapshot();
     std::vector<float> currentValues() const;

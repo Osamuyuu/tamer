@@ -55,15 +55,21 @@ public:
     explicit CopyAction (TamerAudioProcessor& p) : proc (p), slot (1 - p.abActive) {}
     bool perform() override
     {
-        const juce::ScopedLock sl (proc.abLock);
-        previous = proc.abSlot[slot];
-        proc.abSlot[slot] = proc.apvts.copyState();
+        {
+            const juce::ScopedLock sl (proc.abLock);
+            previous = proc.abSlot[slot];
+            proc.abSlot[slot] = proc.apvts.copyState();
+        }
+        proc.savedStateChanged();
         return true;
     }
     bool undo() override
     {
-        const juce::ScopedLock sl (proc.abLock);
-        proc.abSlot[slot] = previous;
+        {
+            const juce::ScopedLock sl (proc.abLock);
+            proc.abSlot[slot] = previous;
+        }
+        proc.savedStateChanged();
         return true;
     }
 
@@ -90,6 +96,7 @@ TamerAudioProcessor::TamerAudioProcessor()
     // loading a preset sets many parameters: one undo step
     presets.onBeginLoad = [this] { beginUndoStep(); ++undoBatch; };
     presets.onEndLoad = [this] { --undoBatch; };
+    presets.onCurrentChanged = [this] { savedStateChanged(); };
 
     rawDepth   = apvts.getRawParameterValue (pid::depth);
     rawSens    = apvts.getRawParameterValue (pid::sens);
@@ -380,6 +387,15 @@ void TamerAudioProcessor::switchSlot (int slot)
     }
     if (incoming.isValid())   // a slot never visited starts as a copy of the other one
         applySettings (incoming);
+    savedStateChanged();
+}
+
+// The A/B slots, which of them is active and the preset's name are saved with the project but are no parameters: the host
+// learns of a change to them only from here, and may otherwise close the project without offering to save it.
+// Message thread, not with abLock held (this calls into the host).
+void TamerAudioProcessor::savedStateChanged()
+{
+    updateHostDisplay (juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void TamerAudioProcessor::copyActiveToOther()
@@ -403,7 +419,7 @@ void TamerAudioProcessor::applySettings (const juce::ValueTree& tree)
             if (std::isfinite (v))
                 target = rp->convertTo0to1 (v);
         }
-        if (target != rp->getValue())
+        if (! (std::abs (rp->getValue() - target) < 1.0e-6f))   // (a value does not come back from the slot to the last bit)
             rp->setValueNotifyingHost (target);
     }
 }

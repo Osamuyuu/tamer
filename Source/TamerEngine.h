@@ -78,7 +78,7 @@ struct DisplayFrame
     int G = 0;
     float freq[kMaxGrid] {};
     float specDb[kMaxGrid] {};   // input level per grid point (dB)
-    float redDb[kMaxGrid] {};    // applied reduction (dB >= 0), mean over channels (or the Process channel)
+    float redDb[kMaxGrid] {};    // applied reduction (dB >= 0), the larger of the two channels (or the Process channel)
     float redPeakDb[kMaxGrid] {};   // largest redDb of every frame the display has not seen yet (at least)
     juce::uint32 seq = 0;           // counts the published frames
 };
@@ -163,8 +163,9 @@ private:
     void processFrame() noexcept;
     void detect (Detector& d, const float* P, float* Rout, const KernelSet& ks) noexcept;
     int bankIndex (const float* P, const KernelSet& ks) noexcept;
-    void serviceKernels();
-    KernelSet* swapInKernels (float q);
+    void serviceKernels (const std::function<bool()>& shouldStop);
+    void stopBuilder();
+    KernelSet* swapInKernels (std::unique_ptr<KernelSet>, float q);
     void freeKernelSets();
     void updateAuditionMask (float freqHz, float widthOct) noexcept;
     void updateCoefficients() noexcept;

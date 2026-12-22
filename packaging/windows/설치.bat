@@ -13,6 +13,12 @@ if not exist "%SRC%\%DLL%" (
     goto :end
 )
 
+rem "/elevated" marks the copy of this script that was started with administrator rights below: it goes
+rem straight to the copying. It never asks again, so a PC where the check cannot succeed gets one prompt, not a chain.
+if /i "%~1"=="/elevated" goto :copy
+
+rem set while the outcome depends on a copy that was started with administrator rights
+set "ASKED=1"
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo Asking for administrator permission - click "Yes" in the Windows prompt...
@@ -23,28 +29,41 @@ if %errorlevel% neq 0 (
     )
     goto :verify
 )
+set "ASKED="
 
-rem a host that has Tamer loaded keeps the file open: leave the old install whole instead of replacing half of it
-if exist "%DST%\%DLL%" (
-    2>nul (>>"%DST%\%DLL%" echo off) || goto :busy
+:copy
+rem What is installed now is the Tamer.vst3 folder or, from another way of installing, one file of that name.
+rem A program that has Tamer loaded keeps the plug-in file locked. Find that out before anything is deleted:
+rem otherwise the rest of the installed folder (moduleinfo.json) is replaced around a plug-in file that stays.
+set "OLD=%DST%\%DLL%"
+if exist "%DST%" if not exist "%DST%\" set "OLD=%DST%"
+if exist "%OLD%" (
+    2>nul ( >>"%OLD%" (call ) ) || goto :copied
 )
-if exist "%DST%" rmdir /s /q "%DST%"
-xcopy "%SRC%" "%DST%\" /e /i /q /y >nul
-:busy
+if exist "%DST%\" (rmdir /s /q "%DST%" >nul 2>&1) else (if exist "%DST%" del /f /q "%DST%" >nul 2>&1)
+xcopy "%SRC%" "%DST%\" /e /i /q /y >nul 2>&1
+:copied
 if /i "%~1"=="/elevated" exit /b
 
 :verify
-if not exist "%DST%\%DLL%" (
-    echo [FAIL] Not found after install: %DST%
-    goto :end
-)
-rem "installed" means: the file in place is the one from this folder, byte for byte
+rem The installed plug-in file must be this version's, byte for byte. A program that still has Tamer loaded
+rem keeps the old file locked: then it cannot be replaced and the old one is still there.
+if exist "%DST%\%DLL%" goto :compare
+rem no plug-in file in place: one file named Tamer.vst3 that could not be removed, or nothing was copied
+if exist "%DST%" if not exist "%DST%\" goto :inuse
+echo [FAIL] Not found after install: %DST%
+goto :hint
+:compare
 fc /b "%SRC%\%DLL%" "%DST%\%DLL%" >nul 2>&1
-if errorlevel 1 (
-    echo [FAIL] The Tamer in %DST% is not this version.
-    echo        It is probably in use: close Studio One ^(and any other program that has Tamer loaded^), then run this again.
-    goto :end
-)
+if not errorlevel 1 goto :ok
+:inuse
+echo [FAIL] The installed Tamer could not be replaced - it is in use.
+echo        Close Studio One and any other program that has Tamer loaded, then run this again.
+:hint
+if defined ASKED echo        If no program has Tamer open: Windows may not have started the administrator step from this folder.
+if defined ASKED echo        Copy this folder to a simple path such as C:\Tamer and run it again.
+goto :end
+:ok
 echo [OK] Installed: %DST%
 echo Start or restart Studio One. Look for Tamer ^(vendor: Osamuyuu^).
 :end

@@ -390,12 +390,33 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     setSize (juce::jlimit (900, 2400, proc.uiWidth), juce::jlimit (560, 1500, proc.uiHeight));
 
     refreshPresetBox();
+
+    // A clicked button or list must not keep the keyboard: Enter would click the button again (Bypass would flip back),
+    // the arrow keys would step the list to another preset, and the DAW may have a use of its own for these keys.
+    std::function<void (juce::Component&)> dropKeyboard = [&dropKeyboard] (juce::Component& c)
+    {
+        if (dynamic_cast<juce::Button*> (&c) != nullptr || dynamic_cast<juce::ComboBox*> (&c) != nullptr)
+            c.setWantsKeyboardFocus (false);
+        for (auto* child : c.getChildren())
+            dropKeyboard (*child);
+    };
+    dropKeyboard (*this);
+
+    // peaks gathered while no window was open are not what is happening now: the meters and the sidechain line start here
+    for (int c = 0; c < 2; ++c)
+    {
+        proc.inPeak[c].store (0.0f);
+        proc.outPeak[c].store (0.0f);
+    }
+    proc.scPeak.store (0.0f);
+
     startTimerHz (60);
 }
 
 TamerAudioProcessorEditor::~TamerAudioProcessorEditor()
 {
     stopTimer();
+    juce::PopupMenu::dismissAllActiveMenus();   // they are drawn with this window's look
     // closed in the middle of a drag: no mouse-up will come, so end what the drag started
     spectrum.cancelInteraction();   // node / threshold gestures, Band Listen
     proc.endOpenGestures();         // knobs and sliders
@@ -441,6 +462,8 @@ juce::PopupMenu TamerAudioProcessorEditor::createSettingsMenu() const
     m.addSectionHeader ("Theme");
     m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
     m.addItem (2, "Dark", true, cur == ThemeId::Dark);
+    m.addSeparator();
+    m.addItem (99, juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, false, false);   // to read, not to choose
     return m;
 }
 
@@ -452,20 +475,27 @@ void TamerAudioProcessorEditor::settingsMenuChosen (int result)
         theme->setTheme (ThemeId::Dark);
 }
 
-void TamerAudioProcessorEditor::showSettingsMenu()
+void TamerAudioProcessorEditor::showSettingsMenu (juce::Component* parentForTesting)
 {
     juce::Component::SafePointer<TamerAudioProcessorEditor> safe (this);
-    createSettingsMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton),
-                                        [safe] (int r)
-                                        {
-                                            if (safe != nullptr)
-                                                safe->settingsMenuChosen (r);
-                                        });
+    auto m = createSettingsMenu();
+    m.setLookAndFeel (&getLookAndFeel());   // the menu is a window of its own: without this it comes up in JUCE's default look
+    auto options = juce::PopupMenu::Options().withTargetComponent (&gearButton);
+    if (parentForTesting != nullptr)
+        options = options.withParentComponent (parentForTesting);
+    m.showMenuAsync (options, [safe] (int r)
+                              {
+                                  if (safe != nullptr)
+                                      safe->settingsMenuChosen (r);
+                              });
 }
 
-void TamerAudioProcessorEditor::mouseDown (const juce::MouseEvent&)
+void TamerAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
 {
     proc.beginUndoStep();
+    // the list opens after this: a preset saved in another window or in Explorer since then is in it
+    if (e.eventComponent == &presetBox || presetBox.isParentOf (e.eventComponent))
+        refreshPresetBox();
 }
 
 // The Process box names its channels after the stereo mode; on a mono track there is nothing to choose.
@@ -583,7 +613,8 @@ void TamerAudioProcessorEditor::timerCallback()
     {
         const bool on = autoGainButton.getToggleState();
         const float db = proc.engine.getAutoGainDb();
-        autoGainValue.setText ((db >= 0.0f ? "+" : "") + juce::String (db, 1) + " dB", juce::dontSendNotification);
+        const auto number = fixedText (db, 1);
+        autoGainValue.setText ((number.startsWithChar ('-') ? "" : "+") + number + " dB", juce::dontSendNotification);
         autoGainValue.setColour (juce::Label::textColourId, on ? p.accentText : p.textDim);
     }
 

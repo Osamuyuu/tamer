@@ -33,6 +33,7 @@ public:
     void tick();
     void paint (juce::Graphics&) override;
     float testLevel (int i) const noexcept { return level[i]; }   // UI test
+    float testHold (int i) const noexcept { return hold[i]; }
 
 private:
     TamerAudioProcessor& proc;
@@ -87,6 +88,9 @@ public:
     // Gear-button menu. Public so the UI test can build and answer it without opening a window.
     juce::PopupMenu createSettingsMenu() const;
     void settingsMenuChosen (int result);
+    // The gear button opens the menu as a window of its own. The UI test gives a component that is on no screen: the
+    // menu is then its child, and nothing is shown on the desktop.
+    void showSettingsMenu (juce::Component* parentForTesting = nullptr);
 
     /** UI test: one tick of the editor's timer right now (meters, spectrum, sidechain status, preset box). */
     void testTick() { timerCallback(); }
@@ -96,7 +100,6 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme changed (any Tamer window)
     void applyTheme();
     void applyThemeColours();
-    void showSettingsMenu();
     void refreshPresetBox();
     void refreshTargetBox();
     void layoutHint();

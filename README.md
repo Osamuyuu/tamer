@@ -8,7 +8,7 @@ and turns down only those, only while they stick out. It was tuned on close-mike
 so by default it leaves the voice's fundamental and first formant alone.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
-- Version 1.4.0 · built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz, 8192 at 176.4/192 kHz), host-compensated
+- Version 1.4.1 · built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz, 8192 at 176.4/192 kHz), host-compensated
 
 ## 다운로드 / Download
 
@@ -31,7 +31,7 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 
 | | |
 |---|---|
-| Depth | maximum cut (dB) |
+| Depth | maximum cut (dB) where the Amount curve is at 100 % |
 | Sensitivity | how small a peak still gets caught |
 | Q | narrow vs. wide detection and cuts |
 | Attack / Release | how fast cuts engage / release |
@@ -46,6 +46,7 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` next to the GR scale shows the largest one; click the number to reset |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
 | Process | which channel of a stereo track is cut: Both (default), or only Left / Right (L/R mode) or only Mid / Side (Mid/Side mode); the other channel passes uncut (Output and Auto Gain still apply to both) |
+| Band-limited sources | where a file ends at a steep edge below about 19 kHz (MP3 / AAC at 16–18 kHz, 22–32 kHz sample rates) the half octave under the edge is cut by the full Depth all the time; move the High Cut node of the Amount curve half an octave below the edge |
 | A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`); A/B and presets leave Bypass, Delta, Auto Gain and the sidechain switches as they are |
 | Themes | Sakura (white & pink, the default) or Dark from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
 
@@ -63,7 +64,8 @@ blocked attempt (right-click → Open no longer works since macOS 15).
    in voiced frames, so individual voice harmonics are never mistaken for resonances.
 5. Cut = Depth × smoothstep((excess − T(Sensitivity + sensitivity-curve offset at that frequency)) / 6 dB),
    never deeper than the excess,
-   weighted by the amount curve and the threshold floor, then attack/release per frequency
+   weighted by the amount curve (0–200 %: above 100 % the cut can be deeper than Depth, up to twice, still never deeper
+   than the excess) and the threshold floor, then attack/release per frequency
    (once per hop, about 11 ms: Attack settings below roughly 3 ms behave alike).
 6. Zero-phase gains interpolated back to FFT bins.
 
@@ -72,7 +74,36 @@ CI builds the plug-in on macOS and Windows and checks that the real VST3 and AU,
 output the same audio as the reference model (`tests/ci_parity.py`, synthetic signals, 44.1 to 192 kHz),
 that the same offline render twice gives the same file, that bad input samples (NaN / Inf) leave nothing
 behind, and that a state saved by 1.3.2 still loads; `tools/TamerUiShot.cpp` drives the real editor
-(undo, A/B, presets, Band Listen, window sizes); plus `auval` on macOS.
+(undo, A/B, presets, Band Listen, menus, keyboard, window sizes); plus `auval` on macOS. On Windows also
+`tests/win_starve.py` (starting and removing the plug-in on a CPU that is kept busy) and `tests/check_install_bat.py`
+(the installer scripts, on copies that install into a temp folder).
+
+## Changes in 1.4.1
+
+The audio is that of 1.4.0 bit for bit (58 renders of the test suite compared).
+
+- **The host could stall or hang on a busy computer.** The thread that builds the analysis kernels ran at the lowest
+  priority, and stopping it (at every start of playback and when the plug-in is removed) had a time limit of 4 s after
+  which it was ended by force. With the CPU busy it did not get to run: each stop took seconds, and a thread killed at the
+  wrong moment left a Windows lock behind that no other thread could take any more. It now runs at normal priority (it
+  sleeps unless Q changes), notices a stop in the middle of a build, and is never killed. `tests/win_starve.py`: 0.2 s per
+  run; with 1.4.0 a median of 9.6 s, and 2 of 5 runs did not end.
+- The mouse wheel on a cut or shelf node stopped working after one or two notches: the handle moves with the width and
+  slid away from under the pointer. The wheel now stays with its node until the pointer moves.
+- A clicked button or list kept the keyboard: Enter clicked the button again, the arrow keys changed the preset.
+- Loading a preset sends the host only the parameters that change, once each, and no half-loaded settings. An A/B switch
+  no longer sends values that differ by rounding only.
+- `<` / `>` pass over preset files that are gone or broken; opening the list re-reads the folder.
+- Copy, an A/B switch, and loading or saving a preset tell the host that the project has changed.
+- With Link below 100 % the GR display showed the mean of the two channels; it shows the larger one.
+- A newly opened window no longer shows peaks from the time it was closed. The gear menu and the node menu have the
+  theme's look.
+- Text in a host's own fields: the unit appears once (the parameters gave it as a label too), text without a number
+  changes nothing, Threshold takes a number without its minus sign, and 0 is never "-0.0".
+- The gear menu shows the version.
+- `설치.bat` / `제거.bat` handle a plug-in installed as a single file, touch nothing while a program has it loaded, and ask
+  for administrator rights once. The request itself is unchanged.
+- CI on macOS fails when a binary is not universal or a signature is not valid (both lines could not fail before).
 
 ## Changes in 1.4.0
 

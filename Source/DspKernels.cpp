@@ -237,7 +237,7 @@ Grid makeGrid (double fs)
     return gr;
 }
 
-std::unique_ptr<KernelSet> makeKernels (const Grid& grid, float q)
+std::unique_ptr<KernelSet> makeKernels (const Grid& grid, float q, const std::function<bool()>& shouldStop)
 {
     auto ks = std::make_unique<KernelSet>();
     ks->q = q;
@@ -255,6 +255,8 @@ std::unique_ptr<KernelSet> makeKernels (const Grid& grid, float q)
 
     for (double sfl : ks->sigBank)
     {
+        if (shouldStop != nullptr && shouldStop())
+            return nullptr;
         std::vector<double> sn (G), sw (G);
         for (size_t i = 0; i < G; ++i)
         {

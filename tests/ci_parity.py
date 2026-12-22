@@ -9,6 +9,8 @@ exit code 0 = all cases pass
 """
 import math
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -264,8 +266,13 @@ fails = 0
 total = 0
 
 
-def host(inp, out, extra, timeout=900):
-    return subprocess.run([HOST, PLUGIN, inp, out] + extra, capture_output=True, text=True, timeout=timeout)
+def host(inp, out, extra, timeout=180):
+    cmd = [HOST, PLUGIN, inp, out] + extra
+    try:
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:       # one failed check, and the others still run
+        report(False, f"host did not exit within {timeout} s", " ".join(extra))
+        return subprocess.CompletedProcess(cmd, 124, "", "")
 
 
 def report(ok, title, detail=""):
@@ -465,6 +472,39 @@ if IS_VST3:
                 ok = False
                 break
         report(ok, f"{fs} Hz sample rate: same as the reference model (3 runs)", detail)
+
+# folder and file names in any language
+hangul_in, hangul_out = os.path.join(WORK, "한글_입력.wav"), os.path.join(WORK, "한글_출력.wav")
+shutil.copyfile(wav("voice_s44"), hangul_in)
+if os.path.exists(hangul_out):
+    os.remove(hangul_out)
+r = host(hangul_in, hangul_out, ["--block", "512"])
+r2, y = render("ascii_name", "voice_s44", ["--block", "512"])
+same = r.returncode == 0 and os.path.exists(hangul_out) and y is not None and np.array_equal(read(hangul_out), y)
+report(same, "a file with a Hangul name: read, written, same audio", f"host exit {r.returncode}")
+
+# an output that cannot be written is an error, not a silent success
+r = host(wav("voice_s44"), os.path.join(WORK, "no_such_folder", "out.wav"), ["--block", "512"])
+report(r.returncode == 6, "output folder missing: the host says so (exit 6)", f"host exit {r.returncode}")
+
+# the plug-in under test is the version these sources build
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "CMakeLists.txt"), encoding="utf-8") as f:
+    want = re.search(r"project\(Tamer VERSION ([0-9.]+)\)", f.read()).group(1)
+got = [l.split("| version ")[1].split(" ")[0] for l in r.stdout.splitlines() if l.startswith("loaded:") and "| version " in l]
+report(got == [want], "the plug-in reports the version in CMakeLists.txt", f"{got} (want {want})")
+
+if IS_VST3:
+    # text typed into a host's own field goes through the plug-in's parser
+    r, _ = render("typed", "voice_s44",
+                  ["--block", "512", "Depth=@0.5", "Threshold=30", "Output=-0.04", "Node 2 Freq=2,5k", "Stereo Mode=mid/side",
+                   "--late", "Depth=abc", "--late", "Stereo Mode=x"])
+    want = ["  set Depth -> 10.0 dB", "  set Threshold -> -30.0 dB", "  set Output -> 0.0 dB", "  set Node 2 Freq -> 2.50 kHz",
+            "  set Stereo Mode -> Mid/Side", "  late set Depth -> 10.0 dB", "  late set Stereo Mode -> Mid/Side"]
+    lines = r.stdout.splitlines()
+    missing = [w.strip() for w in want if w not in lines]
+    report(r.returncode == 0 and not missing, "typed text: no number = no change, Threshold is negative, no -0.0", "missing: " + "; ".join(missing) if missing else "")
+    units = [l for l in lines if l.startswith("unit labels:")]
+    report(len(units) == 1 and units[0].endswith("value text: 0"), "no parameter shows its unit twice", units[0] if units else "no line")
 
 print(f"{total} checks, " + ("ALL OK" if fails == 0 else f"{fails} FAILED"))
 sys.exit(1 if fails else 0)

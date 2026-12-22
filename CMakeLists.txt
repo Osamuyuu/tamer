@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Tamer VERSION 1.4.0)
+project(Tamer VERSION 1.4.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -83,6 +83,9 @@ option(TAMER_BUILD_TOOLS "Build the test host / UI snapshot tools" ON)
 if(TAMER_BUILD_TOOLS)
     juce_add_console_app(TamerHost PRODUCT_NAME "TamerHost")
     target_sources(TamerHost PRIVATE tools/TamerHost.cpp)
+    if(WIN32)
+        target_sources(TamerHost PRIVATE tools/HostArgs.cpp)   # the command line as Unicode
+    endif()
     target_compile_definitions(TamerHost PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     if(APPLE)
@@ -106,7 +109,11 @@ if(TAMER_BUILD_TOOLS)
         Source/TamerLookAndFeel.cpp
         Source/SpectrumView.cpp
         Source/PluginEditor.cpp)
-    target_compile_definitions(TamerUiShot PRIVATE "JucePlugin_Name=\"Tamer\"" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    if(WIN32)
+        target_sources(TamerUiShot PRIVATE tools/HostArgs.cpp)
+    endif()
+    target_compile_definitions(TamerUiShot PRIVATE "JucePlugin_Name=\"Tamer\"" "JucePlugin_VersionString=\"${PROJECT_VERSION}\""
+                               JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     target_compile_options(TamerUiShot PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_link_libraries(TamerUiShot PRIVATE juce::juce_audio_utils juce::juce_dsp

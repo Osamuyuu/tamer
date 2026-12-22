@@ -2,7 +2,6 @@
 setlocal
 rem Tamer VST3 uninstaller
 set "DST=%CommonProgramW6432%\VST3\Tamer.vst3"
-set "DLL=Contents\x86_64-win\Tamer.vst3"
 rem (see the installer: the path reaches PowerShell through the environment)
 set "TAMER_SELF=%~f0"
 if not exist "%DST%" (
@@ -10,6 +9,11 @@ if not exist "%DST%" (
     goto :end
 )
 
+rem "/elevated" marks the copy of this script that was started with administrator rights below (it never asks again)
+if /i "%~1"=="/elevated" goto :remove
+
+rem set while the outcome depends on a copy that was started with administrator rights
+set "ASKED=1"
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo Asking for administrator permission - click "Yes" in the Windows prompt...
@@ -20,21 +24,28 @@ if %errorlevel% neq 0 (
     )
     goto :verify
 )
+set "ASKED="
 
-rem a host that has Tamer loaded keeps the file open: remove everything or nothing
-if exist "%DST%\%DLL%" (
-    2>nul (>>"%DST%\%DLL%" echo off) || goto :busy
+:remove
+rem The Tamer.vst3 folder or, from another way of installing, one file of that name. A program that has Tamer
+rem loaded keeps the plug-in file locked: then nothing is removed (not the rest of the folder around it either).
+set "OLD=%DST%\Contents\x86_64-win\Tamer.vst3"
+if not exist "%DST%\" set "OLD=%DST%"
+if exist "%OLD%" (
+    2>nul ( >>"%OLD%" (call ) ) || goto :removed
 )
-rmdir /s /q "%DST%"
-:busy
+if exist "%DST%\" (rmdir /s /q "%DST%" >nul 2>&1) else (del /f /q "%DST%" >nul 2>&1)
+:removed
 if /i "%~1"=="/elevated" exit /b
 
 :verify
-if exist "%DST%" (
-    echo [FAIL] Could not remove %DST%
-    echo        It is probably in use: close Studio One ^(and any other program that has Tamer loaded^), then run this again.
-) else (
-    echo [OK] Removed %DST%
-)
+if not exist "%DST%" goto :ok
+echo [FAIL] Could not remove %DST%
+echo        Close Studio One and any other program that has Tamer loaded, then run this again.
+if defined ASKED echo        If no program has Tamer open: Windows may not have started the administrator step from this folder.
+if defined ASKED echo        Copy this folder to a simple path such as C:\Tamer and run it again.
+goto :end
+:ok
+echo [OK] Removed %DST%
 :end
 if /i not "%~1"=="/nopause" pause

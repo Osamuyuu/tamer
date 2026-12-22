@@ -21,6 +21,8 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <string>
+#include <vector>
 
 using namespace juce;
 
@@ -32,6 +34,23 @@ int tamerHostResetAudioUnit (void* audioUnit);
 #endif
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+#if JUCE_WINDOWS
+std::vector<std::string> toolArguments();     // tools/HostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    StringArray a;
+   #if JUCE_WINDOWS
+    for (const auto& s : toolArguments())
+        a.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        a.add (String::fromUTF8 (argv[i]));
+   #endif
+    return a;
+}
 
 // JUCE's VST3 hosting passes the offline mode on (process mode kOffline), and its reset() switches processing
 // and the plug-in off and on again. Its Audio Unit hosting does neither: it never sets the offline-render
@@ -59,9 +78,11 @@ static void hostReset (AudioPluginInstance& inst)
     inst.reset();
 }
 
-int main (int argc, char* argv[])
+int main (int mainArgc, char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
+    const auto argv = commandLine (mainArgc, mainArgv);
+    const int argc = argv.size();
     if (argc < 4)
     {
         say ("usage: TamerHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sc.wav]");
@@ -69,9 +90,6 @@ int main (int argc, char* argv[])
     }
 
     const String pluginPath (argv[1]), inPath (argv[2]), outPath (argv[3]);
-    StringArray args;
-    for (int i = 4; i < argc; ++i)
-        args.add (argv[i]);
     int block = 512, waitMs = 0;
     bool randomBlocks = false, stateTest = false, stressQ = false, resetTest = false, realtime = false;
     String scPath, saveStatePath, loadStatePath;
@@ -173,6 +191,16 @@ int main (int argc, char* argv[])
     const int nBuf = nCh + nSc;   // main input channels first, then the sidechain bus
 
     say ("parameters: " + String (inst->getParameters().size()));
+    {
+        // a host that prints the value text and then the unit must not show the unit twice
+        int labels = 0, twice = 0;
+        for (auto* p : inst->getParameters())
+        {
+            labels += p->getLabel().isNotEmpty() ? 1 : 0;
+            twice += p->getLabel().isNotEmpty() && p->getCurrentValueAsText().endsWith (p->getLabel()) ? 1 : 0;
+        }
+        say ("unit labels: " + String (labels) + ", also at the end of the value text: " + String (twice));
+    }
     // "Name=@0.123" sets the normalised value directly (format independent, used by CI),
     // "Name=Value" goes through the plug-in's own text parser
     auto setParam = [&] (const String& name, const String& v, const String& how)
@@ -214,7 +242,7 @@ int main (int argc, char* argv[])
     {
         MemoryBlock mb;
         inst->getStateInformation (mb);
-        File (saveStatePath).replaceWithData (mb.getData(), mb.getSize());
+        if (! File (saveStatePath).replaceWithData (mb.getData(), mb.getSize())) { say ("cannot write " + saveStatePath); return 6; }
         say ("state saved: " + String ((int) mb.getSize()) + " bytes");
     }
     if (loadStatePath.isNotEmpty())
@@ -311,17 +339,20 @@ int main (int argc, char* argv[])
 
     File outFile (outPath);
     outFile.deleteFile();
-    std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (outFile);
+    auto file = std::make_unique<FileOutputStream> (outFile);
+    if (! file->openedOk()) { say ("cannot write " + outPath); return 6; }
+    std::unique_ptr<OutputStream> os = std::move (file);
     WavAudioFormat wav;
     auto writer = wav.createWriterFor (os, AudioFormatWriterOptions{}.withSampleRate (sr)
                                                                      .withNumChannels (nCh)
                                                                      .withBitsPerSample (32)
                                                                      .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
     if (writer == nullptr) { say ("cannot write " + outPath); return 6; }
-    writer->writeFromAudioSampleBuffer (out, 0, len);
+    const bool written = writer->writeFromAudioSampleBuffer (out, 0, len);
     writer.reset();
+    if (! written) { say ("cannot write " + outPath); return 6; }
 
-    if (args.contains ("--editor"))
+    if (argv.contains ("--editor"))
     {
         // open the plug-in's own editor inside a host window placed off-screen, keep audio running, then close
         if (auto* ed = inst->createEditorIfNeeded())

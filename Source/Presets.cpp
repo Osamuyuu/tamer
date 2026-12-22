@@ -154,30 +154,24 @@ void PresetManager::setCurrentFromState (const juce::String& name, bool modified
     modifiedOnLoad = modified;
 }
 
-void PresetManager::setPlain (const juce::String& id, float value)
-{
-    if (! std::isfinite (value))   // a damaged or hand-edited file: keep the default
-        return;
-    if (auto* p = state.getParameter (id))
-    {
-        p->beginChangeGesture();
-        p->setValueNotifyingHost (p->convertTo0to1 (value));
-        p->endChangeGesture();
-    }
-}
-
-void PresetManager::resetToDefaults()
+// Sets every parameter a preset governs once, straight to the preset's value or else to its default, and leaves alone
+// what is there already: a parameter that does not change sends the host nothing, and the audio never runs through a
+// half-loaded preset.
+void PresetManager::apply (const std::map<juce::String, float>& plainValues)
 {
     for (auto* p : state.processor.getParameters())
     {
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-        {
-            if (pid::isGlobal (rp->getParameterID()))
-                continue;
-            rp->beginChangeGesture();
-            rp->setValueNotifyingHost (rp->getDefaultValue());
-            rp->endChangeGesture();
-        }
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (rp == nullptr || pid::isGlobal (rp->getParameterID()))
+            continue;
+        const auto given = plainValues.find (rp->getParameterID());
+        const bool usable = given != plainValues.end() && std::isfinite (given->second);   // (a damaged file: the default)
+        const float target = usable ? rp->convertTo0to1 (given->second) : rp->getDefaultValue();
+        if (std::abs (rp->getValue() - target) < 1.0e-6f)      // (a value does not come back from the parameter to the last bit)
+            continue;
+        rp->beginChangeGesture();
+        rp->setValueNotifyingHost (target);
+        rp->endChangeGesture();
     }
 }
 
@@ -198,11 +192,11 @@ bool PresetManager::load (int index)
 
     if (onBeginLoad != nullptr)
         onBeginLoad();
-    resetToDefaults();
+    std::map<juce::String, float> values;
     if (index < nF)
     {
         for (auto& kv : factory()[(size_t) index].values)
-            setPlain (kv.first, kv.second);
+            values[kv.first] = kv.second;
     }
     else
     {
@@ -210,10 +204,11 @@ bool PresetManager::load (int index)
         {
             auto child = tree.getChild (i);
             const auto id = child.getProperty ("id").toString();
-            if (id.isNotEmpty() && child.hasProperty ("value") && ! pid::isGlobal (id))
-                setPlain (id, (float) child.getProperty ("value"));
+            if (id.isNotEmpty() && child.hasProperty ("value"))
+                values[id] = (float) child.getProperty ("value");
         }
     }
+    apply (values);
     if (onEndLoad != nullptr)
         onEndLoad();
 
@@ -221,15 +216,22 @@ bool PresetManager::load (int index)
     currentIsUser = index >= nF;
     currentName = getNames()[index];
     takeSnapshot();
+    if (onCurrentChanged != nullptr)
+        onCurrentChanged();
     return true;
 }
 
 void PresetManager::step (int delta)
 {
+    refresh();      // files may have come or gone since the list was read
     const int n = getNumFactory() + userFiles.size();
-    if (n == 0)
-        return;
-    load (((currentIndex < 0 ? 0 : currentIndex) + delta + n) % n);
+    int index = currentIndex < 0 ? 0 : currentIndex;
+    for (int tries = 0; tries < n; ++tries)
+    {
+        index = (index + delta + n) % n;
+        if (load (index))
+            return;                  // else a file that is no preset: on to the next one
+    }
 }
 
 bool PresetManager::saveUser (const juce::String& rawName)
@@ -254,6 +256,8 @@ bool PresetManager::saveUser (const juce::String& rawName)
     currentIsUser = true;
     refresh();   // finds the saved file by name among the user presets (also when a factory preset has that name)
     takeSnapshot();
+    if (onCurrentChanged != nullptr)
+        onCurrentChanged();
     return true;
 }
 

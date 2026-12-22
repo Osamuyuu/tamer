@@ -136,7 +136,7 @@ public:
     {
         while (! threadShouldExit())
         {
-            engine.serviceKernels();
+            engine.serviceKernels ([this] { return threadShouldExit(); });
             wait (30);
         }
     }
@@ -149,10 +149,21 @@ Engine::Engine() = default;
 
 Engine::~Engine()
 {
-    if (builder != nullptr)
-        builder->stopThread (4000);
-    builder.reset();
+    stopBuilder();
     freeKernelSets();
+}
+
+// Waits until the builder has ended, however long that takes. With a time limit JUCE ends a thread by force when the
+// time is up, and a thread that is killed while it starts or exits leaves Windows' loader lock behind, locked: no thread
+// of the host can start or end from then on, and the host hangs. The wait is short: the builder is woken from its pause,
+// looks at the request between two banks of a set (about 1 ms each) and runs at normal priority, so a busy computer does
+// not keep it from getting there. (At the lowest priority it did: starting playback and closing a project took seconds.)
+// kernelLock must not be held here.
+void Engine::stopBuilder()
+{
+    if (builder != nullptr)
+        builder->stopThread (-1);
+    builder.reset();
 }
 
 void Engine::freeKernelSets()
@@ -163,10 +174,9 @@ void Engine::freeKernelSets()
     retired.clear();
 }
 
-// Builds the set for q and puts it in use; returns the set it replaced. kernelLock must be held.
-KernelSet* Engine::swapInKernels (float q)
+// Puts the set built for q in use; returns the set it replaced. kernelLock must be held.
+KernelSet* Engine::swapInKernels (std::unique_ptr<KernelSet> ks, float q)
 {
-    auto ks = makeKernels (grid, q);
     kernelBuilds.fetch_add (1);
     builtQ = q;
     return current.exchange (ks.release(), std::memory_order_acq_rel);
@@ -185,14 +195,20 @@ int Engine::getRetiredKernelSets() const
 }
 
 // Background builder (every 30 ms): builds the Q setParams asked for in real time. The wanted Q is read under the lock,
-// so a Q that an offline setParams has replaced in the meantime is never built.
-void Engine::serviceKernels()
+// so a Q that an offline setParams has replaced in the meantime is never built. shouldStop ends a build half way: then
+// everything stays as it is.
+void Engine::serviceKernels (const std::function<bool()>& shouldStop)
 {
     const juce::ScopedLock sl (kernelLock);
     const float q = requestedQ.load();
     if (q != builtQ)
-        if (auto* old = swapInKernels (q))   // a frame may be using it right now
+    {
+        auto ks = makeKernels (grid, q, shouldStop);
+        if (ks == nullptr)
+            return;
+        if (auto* old = swapInKernels (std::move (ks), q))   // a frame may be using it right now
             retired.push_back ({ old, framesDone.load (std::memory_order_acquire), juce::Time::getMillisecondCounterHiRes() });
+    }
 
     // The audio thread only uses a set inside one frame and counts the frame when it is done with it. So once the count
     // has moved on since a set was replaced, the frame that may have been using it is over. With no audio running the
@@ -217,9 +233,7 @@ void Engine::serviceKernels()
 //==============================================================================
 void Engine::prepare (double sampleRate, int numChannels, const EngineParams& initial)
 {
-    if (builder != nullptr)
-        builder->stopThread (4000);
-    builder.reset();
+    stopBuilder();
     freeKernelSets();
 
     if (! (sampleRate > 0.0))   // a host that prepares before it knows the rate
@@ -320,7 +334,7 @@ void Engine::prepare (double sampleRate, int numChannels, const EngineParams& in
     reset();
 
     builder = std::make_unique<Builder> (*this);
-    builder->startThread (juce::Thread::Priority::low);
+    builder->startThread (juce::Thread::Priority::normal);   // (it sleeps unless Q has changed; see stopBuilder())
 }
 
 void Engine::reset() noexcept
@@ -470,7 +484,7 @@ void Engine::setParams (const EngineParams& p, bool offline)
         const juce::ScopedLock sl (kernelLock);
         if (p.q != builtQ && samplesSinceBuild >= grid.N)
         {
-            delete swapInKernels (p.q);
+            delete swapInKernels (makeKernels (grid, p.q), p.q);
             samplesSinceBuild = 0;
         }
         requestedQ.store (builtQ);   // nothing for the background builder to do
@@ -845,7 +859,7 @@ void Engine::processFrame() noexcept
         if (target != 0)
             r = Rch[(size_t) (target - 1)][(size_t) i];
         else if (numCh == 2)
-            r = 0.5f * (Rch[0][(size_t) i] + Rch[1][(size_t) i]);
+            r = std::max (Rch[0][(size_t) i], Rch[1][(size_t) i]);   // with Link below 100 % the channels differ
         else
             r = Rch[0][(size_t) i];
         f.redDb[i] = r;
