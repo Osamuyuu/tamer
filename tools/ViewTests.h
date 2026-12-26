@@ -629,6 +629,76 @@ inline void theSwitch (Report& r, Rig& rig)
 }
 
 //----------------------------------------------------------------------------------------------------------------------
+inline void theScale (Report& r, Rig& rig)
+{
+    r.line ("UI scale:");
+    const auto file = ThemeManager::getSettingsFile();
+    file.deleteFile();
+    rig.proc.uiWidth = 1120;
+    rig.proc.uiHeight = 680;
+    auto size = [] (Component& c) { return String (c.getWidth()) + " x " + String (c.getHeight()); };
+    MemoryBlock before, after;
+    {
+        Window w (rig.proc);
+        r.expect ("scale: nothing saved = 100 % (" + size (*w.editor) + ")", size (*w.editor) == "1120 x 680" && std::abs (ThemeManager::loadSavedScale() - 1.0f) < 0.001f);
+        rig.proc.getStateInformation (before);
+        HostSide host;
+        rig.proc.addListener (&host);
+        w.tamed->settingsMenuChosen (13);
+        r.expect ("scale: 150 % from the menu (" + size (*w.editor) + "), saved", size (*w.editor) == "1680 x 1020" && std::abs (ThemeManager::loadSavedScale() - 1.5f) < 0.001f);
+        rig.proc.getStateInformation (after);
+        rig.proc.removeListener (&host);
+        r.expect ("scale: a session keeps the size at 100 %, the host is told nothing",
+                  rig.proc.uiWidth == 1120 && rig.proc.uiHeight == 680 && before == after && host.changes + host.begins + host.stateChanged == 0);
+
+        auto other = std::make_unique<TamerAudioProcessor>();
+        other->setPlayConfigDetails (2, 2, rig.proc.getSampleRate(), rig.block);
+        other->prepareToPlay (rig.proc.getSampleRate(), rig.block);
+        std::unique_ptr<AudioProcessorEditor> second (other->createEditor());
+        r.expect ("scale: another window opens with it (" + size (*second) + ")", size (*second) == "1680 x 1020");
+        w.tamed->settingsMenuChosen (14);
+        r.expect ("scale: ... and follows at once (" + size (*second) + ")", size (*second) == "2240 x 1360" && size (*w.editor) == "2240 x 1360");
+        r.expect ("scale: the smallest window grows with it", w.editor->getConstrainer()->getMinimumWidth() == 1800 && w.editor->getConstrainer()->getMinimumHeight() == 1120);
+
+        // the mouse finds what one sees
+        int missed = 0;
+        for (auto* c : all<Component> (*w.editor))
+            if ((dynamic_cast<Slider*> (c) != nullptr || dynamic_cast<Button*> (c) != nullptr) && isShown (*c, *w.editor)
+                && w.editor->getComponentAt (w.editor->getLocalPoint (c, c->getLocalBounds().getCentre())) != c)
+                ++missed;
+        const auto node = w.spectrum->testNodePos (0);
+        const auto there = w.editor->getLocalPoint (w.spectrum, node);
+        r.expect ("scale: at 200 % every button and knob is where it is drawn, the graph too", missed == 0
+                      && w.editor->getComponentAt (there) == w.spectrum && w.spectrum->getLocalPoint (w.editor.get(), there).getDistanceFrom (node) < 0.01f);
+
+        // pulled at its corner at 150 %, then back to 100 %
+        w.tamed->settingsMenuChosen (13);
+        w.editor->setSize (1500, 900);
+        r.expect ("scale: a size pulled at 150 % is kept as 1000 x 600", rig.proc.uiWidth == 1000 && rig.proc.uiHeight == 600);
+        for (int i = 0; i < 40; ++i)
+            w.tamed->settingsMenuChosen (10 + (i * 3) % 5);
+        w.tamed->settingsMenuChosen (11);
+        r.expect ("scale: ... and is that after 40 changes (" + size (*w.editor) + ")", size (*w.editor) == "1000 x 600" && rig.proc.uiWidth == 1000 && rig.proc.uiHeight == 600);
+        w.tamed->settingsMenuChosen (12);
+    }
+    {
+        Window w (rig.proc, 1250, 750);
+        w.editor.reset (rig.proc.createEditor());
+        r.expect ("scale: a window opened later has it (" + size (*w.editor) + ")", size (*w.editor) == "1250 x 750");
+    }
+    auto saved = file.loadFileAsString();
+    for (auto* junk : { "3.7", "-1", "abc", "", "nan", "1e9" })
+    {
+        file.replaceWithText (saved.replace ("\"1.25\"", "\"" + String (junk) + "\""));
+        r.expect ("scale: \"" + String (junk) + "\" in the settings file = 100 %", file.loadFileAsString().contains ("\"" + String (junk) + "\"")
+                                                                                       && std::abs (ThemeManager::loadSavedScale() - 1.0f) < 0.001f);
+    }
+    file.deleteFile();
+    rig.proc.uiWidth = 1120;
+    rig.proc.uiHeight = 680;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 inline void switchingInTheMiddle (Report& r, Rig& rig)
 {
     r.line ("switching in the middle of something:");
@@ -1215,6 +1285,7 @@ inline int run (TamerAudioProcessor& proc, const AudioBuffer<float>& audio, int 
     pump (20);
     theMeasuring (r);
     theSwitch (r, rig);
+    theScale (r, rig);
     switchingInTheMiddle (r, rig);
     controlsOfSimple (r, rig);
     nothingHidden (r, rig);

@@ -181,6 +181,7 @@ static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& a
         look->setTheme (theme);
         look->setScale (scale);
         look->setView (view);
+        proc.undoManager.clearUndoHistory();
         std::unique_ptr<AudioProcessorEditor> ed (proc.createEditor());
         ed->setSize (roundToInt ((float) w * scale), roundToInt ((float) h * scale));
         AudioBuffer<float> buf;
@@ -226,16 +227,39 @@ static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& a
         }
     }
 
+    // a number being typed in Simple, and a node in the hand
+    for (const auto theme : { ThemeId::Sakura, ThemeId::Dark })
+    {
+        look->setTheme (theme);
+        look->setScale (1.0f);
+        look->setView (ViewId::Simple);
+        viewtests::Window w (proc);
+        viewtests::Rig { proc, audio, 512 }.play (1.0);
+        w.box (0).showEditor();
+        auto& g = *w.spectrum;
+        const auto node = g.testNodePos (0);
+        g.mouseDown (viewtests::mouseAt (g, node, node));
+        g.mouseDrag (viewtests::mouseAt (g, node.translated (60.0f, 0.0f), node, 1, true));
+        w.tamed->testHintFor (&g);
+        w.tick();
+        savePng (*w.editor, File (prefix + "_simple" + (theme == ThemeId::Dark ? "_dark" : "") + "_typing.png"));
+        g.mouseUp (viewtests::mouseAt (g, node.translated (60.0f, 0.0f), node, 1, true));
+        w.tamed->testHintFor (nullptr);
+        w.box (0).hideEditor (true);
+        proc.presets.load (0);
+    }
+
     // Band Listen: the band around 6 kHz, held with the mouse
     {
         look->setTheme (ThemeId::Sakura);
         look->setScale (2.0f);
         look->setView (ViewId::Full);
+        proc.undoManager.clearUndoHistory();
         viewtests::Window w (proc, 2240, 1360);
         viewtests::Rig rig { proc, audio, 512 };
         auto& g = *w.spectrum;
         const ModifierKeys alt (ModifierKeys::altModifier | ModifierKeys::leftButtonModifier);
-        const Point<float> p (g.testXForFreq (6000.0f), g.testPlot().getCentreY());
+        const Point<float> p (g.testXForFreq (6000.0f), g.testYForDb (-74.0f));
         for (int i = 0; i < 20; ++i)
         {
             if (i == 10)
