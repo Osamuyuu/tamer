@@ -394,7 +394,6 @@ struct Window
         editor->setSize (w, h);
         spectrum = all<SpectrumView> (*editor).front();
         knobs = all<Knob> (*editor);
-        full = dynamic_cast<TextButton*> (all<TextButton> (*editor).front());
         for (auto* b : all<TextButton> (*editor))
         {
             if (b->getButtonText() == "Simple")            simple = b;
