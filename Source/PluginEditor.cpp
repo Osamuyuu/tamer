@@ -42,6 +42,12 @@ Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& param
     applyThemeColours();
     valueLabel.setEditable (false, true, false);
     valueLabel.onTextChange = [this] { commitText(); };
+    valueLabel.onEditorShow = [this]   // a number being typed stands where it stood
+    {
+        auto* ed = valueLabel.getCurrentTextEditor();
+        ed->setJustification (juce::Justification::centred);
+        ed->setIndents (2, 0);
+    };
     addAndMakeVisible (valueLabel);
 
     nameLabel.setText (title, juce::dontSendNotification);

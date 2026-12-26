@@ -772,6 +772,28 @@ inline void controlsOfSimple (Report& r, Rig& rig)
         rig.toDefault (id);
     }
 
+    for (const auto view : { ViewId::Simple, ViewId::Full })
+    {
+        look->setView (view);
+        auto& box = w.box (0);
+        auto letters = [&]
+        {
+            Rectangle<float> area;
+            for (auto& t : lookAt (window, 1.0f).texts)
+                if (t.where == &box || box.isParentOf (t.where))
+                    area = area.isEmpty() ? t.ink : area.getUnion (t.ink);
+            return area;
+        };
+        const auto before = letters();
+        box.showEditor();
+        const auto typing = letters();
+        box.hideEditor (true);
+        const auto moved = typing.getCentre() - before.getCentre();
+        r.expect (String (view == ViewId::Simple ? "simple" : "full") + ": a number being typed stands where it stood (moved by " + String (moved.x, 1) + ", " + String (moved.y, 1) + " px)",
+                  ! before.isEmpty() && std::abs (moved.x) <= 1.0f && std::abs (moved.y) <= 1.0f && std::abs (typing.getWidth() - before.getWidth()) < 1.0f);
+    }
+    look->setView (ViewId::Simple);
+
     for (auto [text, id] : { std::pair<const char*, const char*> { "Auto Gain", "autogain" }, { "Delta", "delta" }, { "Bypass", "bypass" } })
     {
         auto* b = buttonNamed (window, text);
