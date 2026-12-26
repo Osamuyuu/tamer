@@ -275,12 +275,17 @@ void PresetManager::step (int delta)
     }
 }
 
-bool PresetManager::saveUser (const juce::String& rawName)
+bool PresetManager::saveUser (const juce::String& rawName, SaveError* why)
 {
+    SaveError ignored;
+    auto& error = why != nullptr ? *why : ignored;
+
+    error = SaveError::NoName;
     const auto name = juce::File::createLegalFileName (rawName.trim());
     if (name.isEmpty())
         return false;
 
+    error = SaveError::CannotWrite;
     auto dir = getUserDirectory();
     if (! dir.createDirectory())
         return false;
@@ -293,6 +298,7 @@ bool PresetManager::saveUser (const juce::String& rawName)
     if (! xml->writeTo (file))
         return false;
 
+    error = SaveError::None;
     currentName = name;
     currentIsUser = true;
     refresh();   // finds the saved file by name among the user presets (also when a factory preset has that name)

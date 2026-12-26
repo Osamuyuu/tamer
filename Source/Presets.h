@@ -47,7 +47,8 @@ public:
 
     bool load (int index);                        // false: nothing was loaded (missing or unreadable file)
     void step (int delta);
-    bool saveUser (const juce::String& name);
+    enum class SaveError { None, NoName, CannotWrite };   // NoName: also nothing left of it that a file name can have
+    bool saveUser (const juce::String& name, SaveError* why = nullptr);
     bool userPresetExists (const juce::String& name) const;
 
     /** Called around a load, which sets many parameters and the current preset (the processor makes it one undo step). */

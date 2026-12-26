@@ -3008,7 +3008,7 @@ int main (int mainArgc, char* mainArgv[])
 }
 
 //==============================================================================
-// The preset's name (one for each A/B slot, part of Undo), numbers typed as text.
+// The preset's name (one for each A/B slot, part of Undo), numbers typed as text, why a preset was not saved.
 // None of it needs a window. Returns the number of failed checks.
 static int presetAndTextChecks()
 {
@@ -3236,6 +3236,27 @@ static int presetAndTextChecks()
                 other += q->getCurrentValueAsText().replace ("10.00 kHz", "10.0 kHz") == text ? 0 : 1;
             }
         expect ("every value text is read back as the same text (" + String (other) + " are not)", other == 0);
+    }
+
+    say ("a preset that is not saved:");
+    {
+        using SaveError = tamer::PresetManager::SaveError;
+        auto owner = make();
+        auto& presets = owner->presets;
+        const auto folder = tamer::PresetManager::getUserDirectory();
+        auto why = SaveError::None;
+        expect ("save: an empty name is refused", ! presets.saveUser ("  ", &why) && why == SaveError::NoName);
+        why = SaveError::None;
+        expect ("save: ... and one of characters a file name cannot have", ! presets.saveUser ("???", &why) && why == SaveError::NoName);
+        const auto file = folder.getSiblingFile ("no folder");
+        file.replaceWithText ("x");
+        tamer::PresetManager::setUserDirectoryForTesting (file.getChildFile ("Presets"));
+        expect ("save: a folder that cannot be written is another reason", ! presets.saveUser ("__why__", &why) && why == SaveError::CannotWrite);
+        expect ("save: ... the name shown stays", presets.getCurrentName() == none);
+        tamer::PresetManager::setUserDirectoryForTesting (folder);
+        file.deleteFile();
+        expect ("save: no reason after a success", presets.saveUser ("__why__", &why) && why == SaveError::None);
+        folder.getChildFile ("__why__.xml").deleteFile();
     }
 
     return fails;
