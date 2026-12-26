@@ -3205,7 +3205,7 @@ static int presetAndTextChecks()
             // thousands, where the control reaches 1000
             { "n0_freq", u8"1,200", 1200.0f }, { "n0_freq", u8"12,500 Hz", 12500.0f }, { "n0_freq", u8"1 200", 1200.0f },
             { "n0_freq", u8"1,200.5", 1200.5f }, { "s0_freq", u8"1 200,5 Hz", 1200.5f }, { "n0_freq", u8"1,200k", 1200.0f },
-            { "n0_freq", u8"1\u00a0200", 1200.0f }, { "n0_freq", u8"1'200", 1200.0f }, { "n0_freq", u8"12\u2019500", 12500.0f },
+            { "n0_freq", u8"1\u00a0200", 1200.0f }, { "n0_freq", u8"1\u2009200", 1200.0f }, { "n0_freq", u8"1'200", 1200.0f }, { "n0_freq", u8"12\u2019500", 12500.0f },
             // the first number only: digits are not joined over what stands between them
             { "n0_width", u8"1/3", 1.0f }, { "depth", u8"4:1", 4.0f }, { "depth", u8"5-6", 5.0f }, { "n0_freq", u8"12k5", 12000.0f },
             { "s0_freq", u8"2k - 4k", 2000.0f }, { "mix", u8"50 60", 50.0f }, { "q", u8"1.5.2", 1.5f },

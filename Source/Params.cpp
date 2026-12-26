@@ -32,10 +32,14 @@ namespace
         for (auto t = text.getCharPointer(); ! t.isEmpty(); ++t)
         {
             juce::juce_wchar c = *t;
-            if (c >= 0xff01 && c <= 0xff5e)                         c = (juce::juce_wchar) (c - 0xfee0);
-            else if (c == 0x2212 || c == 0x2013 || c == 0x2014)     c = '-';
-            else if (c == 0x3000 || c == 0x00a0 || c == 0x202f)     c = ' ';
-            else if (c == 0x2019)                                   c = '\'';
+            if (c >= 0xff01 && c <= 0xff5e)
+                c = (juce::juce_wchar) (c - 0xfee0);
+            else if (c == 0x2212 || c == 0x2013 || c == 0x2014)
+                c = '-';
+            else if (c == 0x3000 || c == 0x00a0 || c == 0x202f || (c >= 0x2000 && c <= 0x200a))
+                c = ' ';
+            else if (c == 0x2019)
+                c = '\'';
             out += c;
         }
         return out;
