@@ -1,6 +1,7 @@
 // Renders the real editor (same sources as the plug-in) to PNG after feeding audio,
 // so the GUI can be checked without a DAW.
-// usage: TamerUiShot in.wav out_prefix [seconds]
+// usage: TamerUiShot in.wav out_prefix [seconds [pictures | views]]
+//        pictures: only the pictures of both views; views: only the checks of ViewTests.h
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -14,6 +15,7 @@
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include "ViewTests.h"
 
 using namespace juce;
 
@@ -274,12 +276,14 @@ int main (int mainArgc, char* mainArgv[])
     proc->setPlayConfigDetails (nCh, nCh, sr, block);
     proc->prepareToPlay (sr, block);
 
-    // fourth argument "pictures": only the pictures of both views
-    if (argc > 4 && String (argv[4]) == "pictures")
+    if (argc > 4)
     {
-        takePictures (*proc, in, prefix);
+        const String only (argv[4]);
+        const int failed = only == "views" ? viewtests::run (*proc, in, block) : 0;
+        if (only == "pictures")
+            takePictures (*proc, in, prefix);
         testRoot.deleteRecursively();
-        return picturesNotWritten;
+        return failed + picturesNotWritten;
     }
 
     // The checks below are about the Full view, where every control is: chosen as if in an earlier window, and saved.
@@ -3073,6 +3077,11 @@ int main (int mainArgc, char* mainArgv[])
         }
 #endif
     }
+
+    // the two views: checks of their own, and pictures
+    ed.reset();
+    fails += viewtests::run (*proc, in, block);
+    takePictures (*proc, in, prefix);
 
     fails += picturesNotWritten;
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
