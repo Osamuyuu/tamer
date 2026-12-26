@@ -142,7 +142,7 @@ private:
     void setHints();
     void refreshHint();
     juce::String hintFor (juce::Component* under) const;
-    juce::String idleHint() const;             // the mouse is over nothing that has a hint
+    juce::String idleHintThatFits() const;
     void openSaveOverlay();
     void closeSaveOverlay();
 
@@ -153,6 +153,8 @@ private:
     float scale = 1.0f;
     tamer::ViewId view = tamer::ViewId::Full;
     bool viewWaits = false;   // chosen in the middle of a drag: it comes when the mouse lets go
+    juce::StringArray hiddenShown;   // what "Full (3)" and its hint were last written for
+    juce::String idleHint;           // hint bar while the mouse is over nothing that has a hint of its own
 
     GearButton gearButton;
     juce::TextButton simpleButton { "Simple" }, fullButton { "Full" };

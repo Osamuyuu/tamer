@@ -538,7 +538,6 @@ void TamerAudioProcessorEditor::applyView (ViewId v)
     spectrum.setSimple (simple);
     meters.setHeaderHeight (spectrum.headerHeight() + 4);
     layoutContent();
-    refreshSwitch();
     content.repaint();
 }
 
@@ -589,8 +588,11 @@ juce::StringArray TamerAudioProcessorEditor::hiddenSettings() const
 void TamerAudioProcessorEditor::refreshSwitch()
 {
     const auto list = view == ViewId::Simple ? hiddenSettings() : juce::StringArray();
-    fullButton.setButtonText (list.isEmpty() ? juce::String ("Full") : "Full (" + juce::String (list.size()) + ")");
     fullButton.setColour (juce::TextButton::textColourOffId, list.isEmpty() ? pal().text : pal().accentText);
+    if (list == hiddenShown && fullButton.getProperties().contains ("hint"))
+        return;
+    hiddenShown = list;
+    fullButton.setButtonText (list.isEmpty() ? juce::String ("Full") : "Full (" + juce::String (list.size()) + ")");
 
     juce::String hint = ko (u8"Full — 모든 컨트롤 보기 (소리는 바뀌지 않습니다)");
     if (! list.isEmpty())
@@ -599,7 +601,9 @@ void TamerAudioProcessorEditor::refreshSwitch()
         // as many of them as the bar has room for
         for (int shown = list.size(); shown > 0; --shown)
         {
-            hint = head + list.joinIntoString (", ", 0, shown) + (shown < list.size() ? ko (u8" 외 ") + juce::String (list.size() - shown) + ko (u8"개") : juce::String());
+            hint = head + list.joinIntoString (", ", 0, shown);
+            if (shown < list.size())
+                hint << ko (u8" 외 ") << (list.size() - shown) << ko (u8"개");
             if (textWidth (hintLabel.getFont(), hint) <= hintLabel.getWidth())
                 break;
         }
@@ -619,12 +623,12 @@ void TamerAudioProcessorEditor::refreshListenMark()
         if (text != listenMark.getButtonText())
         {
             listenMark.setButtonText (text);
+            listenMark.setSize (textWidth (pxFont (kTextPx), text) + 30, 30);
             setHint (listenMark, ko (sc ? u8"사이드체인으로 들어온 소리를 듣는 중입니다. 누르면 이 트랙의 소리로 돌아갑니다"
                                         : u8"깎아 낸 소리만 듣는 중입니다. 누르면 원래대로 돌아갑니다"));
         }
-        const int w = textWidth (pxFont (kTextPx), text) + 30;
-        listenMark.setBounds (spectrum.getX() + spectrum.plotRight() - w, spectrum.getY() + 7, w, 30);
-        spectrum.setHeaderRoom (w + 16);
+        listenMark.setTopRightPosition (spectrum.getX() + spectrum.plotRight(), spectrum.getY() + 7);
+        spectrum.setHeaderRoom (listenMark.getWidth() + 16);
     }
     else
     {
@@ -802,16 +806,16 @@ juce::String TamerAudioProcessorEditor::hintFor (juce::Component* c) const
         if (x == &spectrum)
         {
             const auto h = spectrum.getHint();
-            return h.isNotEmpty() ? h : idleHint();
+            return h.isNotEmpty() ? h : idleHint;
         }
         if (const auto* h = x->getProperties().getVarPointer ("hint"))
             return h->toString();
     }
-    return idleHint();
+    return idleHint;
 }
 
 // Shown whole: the longest of these that fits, never squeezed or cut.
-juce::String TamerAudioProcessorEditor::idleHint() const
+juce::String TamerAudioProcessorEditor::idleHintThatFits() const
 {
     if (view == ViewId::Simple)
         return ko (u8"귀에 거슬리게 튀는 소리(치찰음, 울림)를 찾아, 튀는 순간에 그 주파수만 깎습니다");
@@ -1066,6 +1070,10 @@ void TamerAudioProcessorEditor::layoutContent()
     versionLabel.setBounds (hint.removeFromRight (textWidth (versionLabel.getFont(), versionLabel.getText()) + 2));
     hint.removeFromRight (12);
     hintLabel.setBounds (hint);
+    idleHint = idleHintThatFits();
+    hiddenShown.clear();   // (the hint of "Full (3)" lists as many as there is room for)
+    fullButton.getProperties().remove ("hint");
+    refreshSwitch();
 
     if (view == ViewId::Full)
         layoutFull (r);

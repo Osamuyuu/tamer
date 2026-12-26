@@ -689,7 +689,7 @@ void SpectrumView::drawHeader (juce::Graphics& g)
         right = grLabelArea.getX() - 14.0f;
     }
 
-    if (scStatus == ScStatus::Off)
+    if (scStatus == ScStatus::Off || (simple && scStatus == ScStatus::Listening))   // (there the lit mark says it)
         return;
     juce::StringArray texts;   // the longest that fits
     juce::Colour col = p.meterClip;
