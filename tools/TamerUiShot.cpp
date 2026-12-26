@@ -3008,8 +3008,8 @@ int main (int mainArgc, char* mainArgv[])
 }
 
 //==============================================================================
-// The preset's name (one for each A/B slot, part of Undo), numbers typed as text, why a preset was not saved.
-// None of it needs a window. Returns the number of failed checks.
+// The preset's name (one for each A/B slot, part of Undo), numbers typed as text, why a preset was not saved, the name of
+// the one program. None of it needs a window. Returns the number of failed checks.
 static int presetAndTextChecks()
 {
     int fails = 0;
@@ -3259,5 +3259,10 @@ static int presetAndTextChecks()
         folder.getChildFile ("__why__.xml").deleteFile();
     }
 
+    say ("the program a host lists:");
+    {
+        auto owner = make();
+        expect ("program: it has a name (\"" + owner->getProgramName (0) + "\")", owner->getNumPrograms() == 1 && owner->getProgramName (0) == "Default");
+    }
     return fails;
 }
