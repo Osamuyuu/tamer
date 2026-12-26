@@ -22,36 +22,101 @@ const NodeDefault kSensNodeDefaults[kNumSensNodes] = {
     { false, SensBell, 10000.0f, 30.0f, 1.0f },
 };
 
-juce::String normaliseNumberText (const juce::String& text)
+namespace
 {
-    juce::String out;
-    for (auto t = text.getCharPointer(); ! t.isEmpty(); ++t)
+    // Full-width characters (an East Asian keyboard in full-width mode), other minus signs, spaces and apostrophes as the
+    // plain ones.
+    juce::String plainCharacters (const juce::String& text)
     {
-        juce::juce_wchar c = *t;
-        if (c >= 0xff10 && c <= 0xff19)   c = (juce::juce_wchar) ('0' + (c - 0xff10));   // full-width digits
-        else if (c == 0xff0e) c = '.';
-        else if (c == 0xff0c) c = ',';
-        else if (c == 0xff0d || c == 0x2212 || c == 0x2013) c = '-';                       // other minus signs
-        else if (c == 0xff4b || c == 0xff2b) c = 'k';
-        out += c;
+        juce::String out;
+        for (auto t = text.getCharPointer(); ! t.isEmpty(); ++t)
+        {
+            juce::juce_wchar c = *t;
+            if (c >= 0xff01 && c <= 0xff5e)                         c = (juce::juce_wchar) (c - 0xfee0);
+            else if (c == 0x2212 || c == 0x2013 || c == 0x2014)     c = '-';
+            else if (c == 0x3000 || c == 0x00a0 || c == 0x202f)     c = ' ';
+            else if (c == 0x2019)                                   c = '\'';
+            out += c;
+        }
+        return out;
     }
 
-    // one comma and no point: a decimal comma ("3,5"), unless exactly three digits follow ("1,200")
-    const int comma = out.indexOfChar (',');
-    if (comma >= 0 && comma == out.lastIndexOfChar (',') && ! out.containsChar ('.')
-        && out.substring (comma + 1).retainCharacters ("0123456789").length() != 3)
-        return out.replaceCharacter (',', '.');
-    return out.removeCharacters (",");
+    struct TypedNumber
+    {
+        float value = 0.0f;
+        bool kilo = false;   // a k follows it ("1.2 kHz")
+    };
+
+    // The first number of the text, by itself: "1/3" is 1, "12k5" is 12 k. Digits are never joined over what stands between
+    // them, except thousands: a comma, space or apostrophe in front of exactly three digits, not after a mere 0, where the
+    // control reaches 1000 ("1,200") or a decimal point follows ("1,200.5"). Any other comma is a decimal one ("0,125").
+    TypedNumber readNumber (const juce::String& text, bool reaches1000)
+    {
+        auto digitsAt = [] (juce::String::CharPointerType q)
+        {
+            int n = 0;
+            while (q[n] >= '0' && q[n] <= '9')
+                ++n;
+            return n;
+        };
+
+        const auto plain = plainCharacters (text);
+        auto p = plain.getCharPointer();
+        juce::juce_wchar before = 0;      // what stands in front of the number: its sign?
+        for (; ! p.isEmpty() && digitsAt (p) == 0 && ! ((*p == '.' || *p == ',') && digitsAt (p + 1) > 0); ++p)
+            if (! p.isWhitespace())
+                before = *p;
+
+        juce::String number;
+        juce::juce_wchar separator = 0;   // of the thousands
+        for (bool point = false; ! p.isEmpty(); ++p)
+        {
+            const auto c = *p;
+            if (c >= '0' && c <= '9')
+            {
+                number += c;
+            }
+            else if ((c == ',' || c == ' ' || c == '\'') && ! point && digitsAt (p + 1) == 3
+                     && number.containsAnyOf ("123456789") && (separator == 0 ? number.length() <= 3 : separator == c)
+                     && (reaches1000 || (p[4] == '.' && digitsAt (p + 5) > 0)))
+            {
+                separator = c;
+            }
+            else if ((c == '.' || (c == ',' && separator != ',')) && ! point)
+            {
+                number += '.';
+                point = true;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        const auto next = *p.findEndOfWhitespace();
+        const float v = number.getFloatValue();
+        return { before == '-' ? -v : v, next == 'k' || next == 'K' };
+    }
+
+    // No frequency here reaches 1000 kHz, so that "1,200k" is 1.2 kHz. A sign means nothing.
+    float parseHz (const juce::String& text)
+    {
+        const auto hz = readNumber (text, true);
+        if (! hz.kilo)
+            return std::abs (hz.value);
+        const auto khz = readNumber (text, false);
+        return std::abs (khz.kilo ? khz.value : hz.value) * 1000.0f;
+    }
 }
 
 bool hasNumber (const juce::String& text)
 {
-    return normaliseNumberText (text).containsAnyOf ("0123456789");
+    return plainCharacters (text).containsAnyOf ("0123456789");
 }
 
 float parseNumber (const juce::String& text)
 {
-    return normaliseNumberText (text).retainCharacters ("-0123456789.").getFloatValue();
+    return readNumber (text, false).value;
 }
 
 juce::String fixedText (float v, int decimals)
@@ -163,12 +228,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         addChoice (l, pid::node (i, "type"), n + "Type", { "Bell", "Low Cut", "High Cut" }, d.type);
         addFloat (l, pid::node (i, "freq"), n + "Freq", logRange (kFreqMin, kFreqMax), d.freq,
                   FloatAttr().withStringFromValueFunction ([] (float v, int) { return formatHz (v); })
-                             .withValueFromStringFunction ([] (const juce::String& s)
-                             {
-                                 const auto t = normaliseNumberText (s);
-                                 const float v = t.retainCharacters ("0123456789.").getFloatValue();
-                                 return t.containsIgnoreCase ("k") ? v * 1000.0f : v;
-                             }));
+                             .withValueFromStringFunction ([] (const juce::String& s) { return parseHz (s); }));
         addFloat (l, pid::node (i, "amt"), n + "Amount", Range (0.0f, 200.0f, 0.1f), d.amt, fmt ("%", 0));
         addFloat (l, pid::node (i, "width"), n + "Width", skewed (kWidthMin, kWidthMax, 1.0f), d.width,
                   fmt ("oct", 2));
@@ -187,12 +247,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         addChoice (l, pid::sensNode (i, "type"), n + "Type", { "Bell", "Low Shelf", "High Shelf" }, d.type, 2);
         addFloat (l, pid::sensNode (i, "freq"), n + "Freq", logRange (kFreqMin, kFreqMax), d.freq,
                   FloatAttr().withStringFromValueFunction ([] (float v, int) { return formatHz (v); })
-                             .withValueFromStringFunction ([] (const juce::String& s)
-                             {
-                                 const auto t = normaliseNumberText (s);
-                                 const float v = t.retainCharacters ("0123456789.").getFloatValue();
-                                 return t.containsIgnoreCase ("k") ? v * 1000.0f : v;
-                             }), 2);
+                             .withValueFromStringFunction ([] (const juce::String& s) { return parseHz (s); }), 2);
         addFloat (l, pid::sensNode (i, "amt"), n + "Amount", Range (kSensOffsetMin, kSensOffsetMax, 0.1f), d.amt,
                   FloatAttr().withStringFromValueFunction ([] (float v, int)
                              {

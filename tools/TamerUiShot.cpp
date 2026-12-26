@@ -104,6 +104,8 @@ struct StateAccess : TamerAudioProcessor
     using AudioProcessor::getXmlFromBinary;
 };
 
+static int presetAndTextChecks();   // at the end of this file
+
 // Labels, text buttons and combo boxes whose text is wider than the room they have
 // (JUCE then squashes the letters or cuts the text off). tight: the texts that use most of their room,
 // for the log (fonts differ between systems, this shows how much is to spare).
@@ -2857,6 +2859,8 @@ int main (int mainArgc, char* mainArgv[])
             settle();
         }
 
+        fails += presetAndTextChecks();
+
         say ("menus:");
         for (int theme = 1; theme <= 2; ++theme)
         {
@@ -2999,4 +3003,65 @@ int main (int mainArgc, char* mainArgv[])
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
     return fails == 0 ? 0 : 4;
+}
+
+//==============================================================================
+// Numbers typed as text.
+// None of it needs a window. Returns the number of failed checks.
+static int presetAndTextChecks()
+{
+    int fails = 0;
+    auto expect = [&fails] (const String& what, bool ok)
+    {
+        fails += ok ? 0 : 1;
+        say (String (ok ? "  PASS " : "  FAIL ") + what);
+    };
+    auto make = [] { return std::make_unique<TamerAudioProcessor>(); };   // (not on the stack: it is large)
+
+    say ("typed numbers:");
+    {
+        auto owner = make();
+        auto& p = *owner;
+        struct Typed { const char* id; const char* text; float want; };
+        const Typed typed[] = {
+            // a decimal comma, also with three digits after it
+            { "n0_width", u8"0,125", 0.125f }, { "n0_width", u8",5", 0.5f }, { "n0_width", u8"1,250 oct", 1.25f }, { "depth", u8"3,5", 3.5f },
+            { "depth", u8"3,500", 3.5f }, { "n0_freq", u8"0,850k", 850.0f }, { "n0_freq", u8"1200,5", 1200.5f }, { "release", u8"120,500", 120.5f },
+            // thousands, where the control reaches 1000
+            { "n0_freq", u8"1,200", 1200.0f }, { "n0_freq", u8"12,500 Hz", 12500.0f }, { "n0_freq", u8"1 200", 1200.0f },
+            { "n0_freq", u8"1,200.5", 1200.5f }, { "s0_freq", u8"1 200,5 Hz", 1200.5f }, { "n0_freq", u8"1,200k", 1200.0f },
+            { "n0_freq", u8"1\u00a0200", 1200.0f }, { "n0_freq", u8"1'200", 1200.0f }, { "n0_freq", u8"12\u2019500", 12500.0f },
+            // the first number only: digits are not joined over what stands between them
+            { "n0_width", u8"1/3", 1.0f }, { "depth", u8"4:1", 4.0f }, { "depth", u8"5-6", 5.0f }, { "n0_freq", u8"12k5", 12000.0f },
+            { "s0_freq", u8"2k - 4k", 2000.0f }, { "mix", u8"50 60", 50.0f }, { "q", u8"1.5.2", 1.5f },
+            // signs, and what a Korean keyboard types in full width
+            { "output", u8"- 3", -3.0f }, { "output", u8"+3", 3.0f }, { "output", u8"\u22123,5", -3.5f }, { "output", u8"\u20133.5", -3.5f },
+            { "output", u8"\u20143.5", -3.5f }, { "output", u8"\uff0d\uff13\uff0e\uff15", -3.5f }, { "output", u8"\uff0b\uff13\uff0c\uff15", 3.5f },
+            { "depth", u8"\uff14\uff1a\uff11", 4.0f }, { "s0_amt", u8"\uff0d\uff13\uff10\uff05", -30.0f }, { "n0_freq", u8"\uff11\uff0c\uff12\uff10\uff10", 1200.0f },
+            { "n0_freq", u8"\uff12\uff4b", 2000.0f }, { "thresh", u8"\u201445", -45.0f }, { "thresh", u8"45", -45.0f },
+            // as it always was
+            { "n0_freq", u8"1.2 kHz", 1200.0f }, { "n0_freq", u8"2,5k", 2500.0f }, { "n0_freq", u8"850", 850.0f }, { "n0_width", u8".5", 0.5f },
+        };
+        for (auto& t : typed)
+        {
+            auto* q = p.apvts.getParameter (t.id);
+            q->setValueNotifyingHost (q->getDefaultValue());
+            const float got = q->convertFrom0to1 (q->getValueForText (String::fromUTF8 (t.text)));
+            expect (String (t.id) + " \"" + String::fromUTF8 (t.text) + "\": got " + String (got, 3) + ", want " + String (t.want, 3),
+                    std::abs (got - t.want) <= 0.001f + 1.0e-4f * std::abs (t.want));
+        }
+        // what a parameter shows is read back as what it shows (10 kHz reads "10.00 kHz" when it is a last bit below that)
+        int other = 0;
+        for (auto* q : p.getParameters())
+            for (int i = 0; i <= 100; ++i)
+            {
+                q->setValueNotifyingHost ((float) i / 100.0f);
+                const auto text = q->getCurrentValueAsText();
+                q->setValueNotifyingHost (q->getValueForText (text));
+                other += q->getCurrentValueAsText().replace ("10.00 kHz", "10.0 kHz") == text ? 0 : 1;
+            }
+        expect ("every value text is read back as the same text (" + String (other) + " are not)", other == 0);
+    }
+
+    return fails;
 }

@@ -505,6 +505,14 @@ if IS_VST3:
     report(r.returncode == 0 and not missing, "typed text: no number = no change, Threshold is negative, no -0.0", "missing: " + "; ".join(missing) if missing else "")
     units = [l for l in lines if l.startswith("unit labels:")]
     report(len(units) == 1 and units[0].endswith("value text: 0"), "no parameter shows its unit twice", units[0] if units else "no line")
+    # the first number counts, by itself; a comma is a decimal comma unless it separates thousands
+    r, _ = render("typed2", "voice_s44",
+                  ["--block", "512", "Node 1 Width=0,250", "Node 2 Width=1/2", "Depth=3,500", "Node 1 Freq=1,200", "Node 2 Freq=12k5",
+                   "Node 3 Freq=0,850k", "Output=\u20143.5", "Mix=\uff15\uff10\uff05"])
+    want = ["  set Node 1 Width -> 0.25 oct", "  set Node 2 Width -> 1.00 oct", "  set Depth -> 3.5 dB", "  set Node 1 Freq -> 1.20 kHz",
+            "  set Node 2 Freq -> 12.0 kHz", "  set Node 3 Freq -> 850 Hz", "  set Output -> -3.5 dB", "  set Mix -> 50.0 %"]
+    missing = [w.strip() for w in want if w not in r.stdout.splitlines()]
+    report(r.returncode == 0 and not missing, "typed text: 0,250 and 1/2 and 1,200 and 12k5", "missing: " + "; ".join(missing) if missing else "")
 
 print(f"{total} checks, " + ("ALL OK" if fails == 0 else f"{fails} FAILED"))
 sys.exit(1 if fails else 0)
