@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 using namespace tamer;
 
@@ -37,6 +38,34 @@ private:
     bool done = false;
 };
 
+// A preset load: the name in the preset box, in one step with the parameters the load changed.
+class TamerAudioProcessor::PresetAction : public juce::UndoableAction
+{
+public:
+    PresetAction (TamerAudioProcessor& p, PresetManager::Current presetBefore, PresetManager::Current presetAfter)
+        : proc (p), before (std::move (presetBefore)), after (std::move (presetAfter)) {}
+
+    bool perform() override
+    {
+        if (done)
+            set (after);
+        done = true;   // the first call records a load that has already been made
+        return true;
+    }
+    bool undo() override { set (before); return true; }
+
+private:
+    void set (const PresetManager::Current& c)
+    {
+        proc.presets.setCurrent (c);
+        proc.savedStateChanged();
+    }
+
+    TamerAudioProcessor& proc;
+    const PresetManager::Current before, after;
+    bool done = false;
+};
+
 class TamerAudioProcessor::SlotAction : public juce::UndoableAction
 {
 public:
@@ -58,7 +87,9 @@ public:
         {
             const juce::ScopedLock sl (proc.abLock);
             previous = proc.abSlot[slot];
+            previousPreset = proc.abPreset[slot];
             proc.abSlot[slot] = proc.apvts.copyState();
+            proc.abPreset[slot] = proc.presets.getCurrent();
         }
         proc.savedStateChanged();
         return true;
@@ -68,6 +99,7 @@ public:
         {
             const juce::ScopedLock sl (proc.abLock);
             proc.abSlot[slot] = previous;
+            proc.abPreset[slot] = previousPreset;
         }
         proc.savedStateChanged();
         return true;
@@ -77,6 +109,7 @@ private:
     TamerAudioProcessor& proc;
     const int slot;
     juce::ValueTree previous;
+    PresetManager::Current previousPreset;
 };
 
 //==============================================================================
@@ -93,9 +126,15 @@ TamerAudioProcessor::TamerAudioProcessor()
     gestureStart.assign ((size_t) getParameters().size(), 0.0f);
     bypassIndex = apvts.getParameter (pid::bypass)->getParameterIndex();
     addListener (this);
-    // loading a preset sets many parameters: one undo step
-    presets.onBeginLoad = [this] { beginUndoStep(); ++undoBatch; };
-    presets.onEndLoad = [this] { --undoBatch; };
+    // loading a preset sets many parameters and the name in the preset box: one undo step
+    presets.onBeginLoad = [this] { beginUndoStep(); ++undoBatch; presetBeforeLoad = presets.getCurrent(); };
+    presets.onEndLoad = [this]
+    {
+        --undoBatch;
+        const auto loaded = presets.getCurrent();
+        if (! (loaded == presetBeforeLoad))
+            undoManager.perform (new PresetAction (*this, presetBeforeLoad, loaded));
+    };
     presets.onCurrentChanged = [this] { savedStateChanged(); };
 
     rawDepth   = apvts.getRawParameterValue (pid::depth);
@@ -377,20 +416,26 @@ void TamerAudioProcessor::selectSlot (int slot)
 void TamerAudioProcessor::switchSlot (int slot)
 {
     juce::ValueTree incoming;
+    PresetManager::Current incomingPreset;
     {
         const juce::ScopedLock sl (abLock);
         if (slot == abActive)
             return;
         abSlot[abActive] = apvts.copyState();
+        abPreset[abActive] = presets.getCurrent();
         incoming = abSlot[slot];
+        incomingPreset = abPreset[slot];
         abActive = slot;
     }
     if (incoming.isValid())   // a slot never visited starts as a copy of the other one
+    {
         applySettings (incoming);
+        presets.setCurrent (incomingPreset);
+    }
     savedStateChanged();
 }
 
-// The A/B slots, which of them is active and the preset's name are saved with the project but are no parameters: the host
+// The A/B slots, which of them is active and the presets' names are saved with the project but are no parameters: the host
 // learns of a change to them only from here, and may otherwise close the project without offering to save it.
 // Message thread, not with abLock held (this calls into the host).
 void TamerAudioProcessor::savedStateChanged()
@@ -400,8 +445,29 @@ void TamerAudioProcessor::savedStateChanged()
 
 void TamerAudioProcessor::copyActiveToOther()
 {
+    {
+        // the other slot is the same already: nothing to do, and no undo step that changes nothing
+        const juce::ScopedLock sl (abLock);
+        const int other = 1 - abActive;
+        if (abSlot[other].isValid() && abPreset[other] == presets.getCurrent()
+            && PresetManager::sameValues (settingsIn (abSlot[other]), presets.currentValues()))
+            return;
+    }
     beginUndoStep();
     undoManager.perform (new CopyAction (*this));
+}
+
+// The normalised value a slot has for a parameter. Not in the slot (saved by an older version) or unreadable: the default.
+static float valueInSlot (const juce::ValueTree& tree, const juce::RangedAudioParameter& rp)
+{
+    const auto child = tree.getChildWithProperty ("id", rp.getParameterID());
+    if (child.isValid() && child.hasProperty ("value"))
+    {
+        const float v = (float) child.getProperty ("value");
+        if (std::isfinite (v))
+            return rp.convertTo0to1 (v);
+    }
+    return rp.getDefaultValue();
 }
 
 void TamerAudioProcessor::applySettings (const juce::ValueTree& tree)
@@ -411,17 +477,19 @@ void TamerAudioProcessor::applySettings (const juce::ValueTree& tree)
         auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
         if (rp == nullptr || pid::isGlobal (rp->getParameterID()))
             continue;
-        float target = rp->getDefaultValue();   // not in the slot (saved by an older version) or unreadable: default
-        const auto child = tree.getChildWithProperty ("id", rp->getParameterID());
-        if (child.isValid() && child.hasProperty ("value"))
-        {
-            const float v = (float) child.getProperty ("value");
-            if (std::isfinite (v))
-                target = rp->convertTo0to1 (v);
-        }
+        const float target = valueInSlot (tree, *rp);
         if (! (std::abs (rp->getValue() - target) < 1.0e-6f))   // (a value does not come back from the slot to the last bit)
             rp->setValueNotifyingHost (target);
     }
+}
+
+std::vector<float> TamerAudioProcessor::settingsIn (const juce::ValueTree& tree) const
+{
+    std::vector<float> v;
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p); rp != nullptr && ! pid::isGlobal (rp->getParameterID()))
+            v.push_back (valueInSlot (tree, *rp));
+    return v;
 }
 
 // Makes a saved state complete before it is handed to JUCE: a parameter the state has no entry for (saved by
@@ -474,12 +542,23 @@ void TamerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
                 if (auto xml = abSlot[s].createXml())
                 {
                     auto* holder = root.createNewChildElement ("AB" + juce::String (s));
+                    holder->setAttribute ("presetName", abPreset[s].name);
+                    holder->setAttribute ("presetModified", PresetManager::isModified (abPreset[s], settingsIn (abSlot[s])) ? 1 : 0);
+                    holder->setAttribute ("presetUser", abPreset[s].isUser ? 1 : 0);
                     holder->addChildElement (xml.release());
                 }
             }
         }
     }
     copyXmlToBinary (root, destData);
+}
+
+// the preset an element of a saved session names (the root: of the active slot, AB0 / AB1: of that slot)
+static PresetManager::Current savedPreset (const juce::XmlElement& e, const PresetManager& presets, std::vector<float> settings)
+{
+    return presets.fromState (e.getStringAttribute ("presetName"),
+                              e.getIntAttribute ("presetModified", 0) != 0,
+                              e.getIntAttribute ("presetUser", -1), std::move (settings));
 }
 
 void TamerAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -501,9 +580,7 @@ void TamerAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         }
         undoManager.clearUndoHistory();   // the steps belonged to the settings that were just replaced
 
-        presets.setCurrentFromState (xml->getStringAttribute ("presetName"),
-                                     xml->getIntAttribute ("presetModified", 0) != 0,
-                                     xml->getIntAttribute ("presetUser", -1));
+        presets.setCurrent (savedPreset (*xml, presets, presets.currentValues()));
         uiWidth = xml->getIntAttribute ("uiW", uiWidth);
         uiHeight = xml->getIntAttribute ("uiH", uiHeight);
         uiCurveMode = juce::jlimit (0, 1, xml->getIntAttribute ("uiCurve", 0));
@@ -513,9 +590,14 @@ void TamerAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         for (int s = 0; s < 2; ++s)
         {
             abSlot[s] = {};
+            abPreset[s] = presets.getCurrent();   // (an older session has one name for both slots)
             if (auto* holder = xml->getChildByName ("AB" + juce::String (s)))
+            {
                 if (auto* inner = holder->getFirstChildElement())
                     abSlot[s] = juce::ValueTree::fromXml (*inner);
+                if (holder->hasAttribute ("presetName"))
+                    abPreset[s] = savedPreset (*holder, presets, settingsIn (abSlot[s]));
+            }
         }
     }
     else if (xml->hasTagName (apvts.state.getType()))

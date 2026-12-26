@@ -34,7 +34,7 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    const juce::String getProgramName (int) override { return "Default"; }   // (the one entry a host may list)
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -48,7 +48,8 @@ public:
     static constexpr double kBypassResetWindowMs = 250.0;
 
     // A/B comparison (message thread). The slots hold the settings; the monitoring / routing switches
-    // (pid::isGlobal: Bypass, Delta, Auto Gain, SC, Listen) stay as they are, like with presets.
+    // (pid::isGlobal: Bypass, Delta, Auto Gain, SC, Listen) stay as they are, like with presets. Each slot has the name of the
+    // preset its settings came from.
     int getActiveSlot() const noexcept { return abActive; }
     void selectSlot (int slot);
     void copyActiveToOther();
@@ -93,6 +94,7 @@ private:
     };
 
     class ParamAction;
+    class PresetAction;
     class SlotAction;
     class CopyAction;
 
@@ -104,6 +106,7 @@ private:
     void switchSlot (int slot);
     void savedStateChanged();   // tells the host about a change to what is saved that is no parameter
     void applySettings (const juce::ValueTree& tree);   // everything except the pid::isGlobal switches
+    std::vector<float> settingsIn (const juce::ValueTree& tree) const;   // the same settings, as PresetManager::currentValues()
     void completeState (juce::ValueTree& tree) const;   // parameters a saved state lacks get their defaults
 
     std::atomic<float>* rawDepth = nullptr;
@@ -126,9 +129,12 @@ private:
     NodeRaw rawNodes[tamer::kNumNodes];
     NodeRaw rawSensNodes[tamer::kNumSensNodes];
 
+    // (what belongs to the active slot is in apvts and presets; its entries here are from when it was left last)
     juce::ValueTree abSlot[2];
+    tamer::PresetManager::Current abPreset[2];
     int abActive = 0;
     juce::CriticalSection abLock;
+    tamer::PresetManager::Current presetBeforeLoad;
 
     std::vector<int> gestureDepth;
     std::vector<float> gestureStart;

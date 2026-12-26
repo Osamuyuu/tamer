@@ -63,8 +63,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 juce::String fixedText (float v, int decimals);
 juce::String formatHz (float hz);
 
-/** Typed numbers: full-width digits and signs become ASCII, a decimal comma becomes a point. */
-juce::String normaliseNumberText (const juce::String& text);
+/** Typed numbers, also with full-width digits, other minus signs and a decimal comma. The first number in the text counts. */
 bool hasNumber (const juce::String& text);
 float parseNumber (const juce::String& text);
 

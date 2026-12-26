@@ -113,6 +113,8 @@ struct StateAccess : TamerAudioProcessor
     using AudioProcessor::getXmlFromBinary;
 };
 
+static int presetAndTextChecks();   // at the end of this file
+
 // Labels, text buttons and combo boxes whose text is wider than the room they have
 // (JUCE then squashes the letters or cuts the text off). tight: the texts that use most of their room,
 // for the log (fonts differ between systems, this shows how much is to spare).
@@ -2050,8 +2052,8 @@ int main (int mainArgc, char* mainArgv[])
                 proc->undoManager.undo();
                 check ("preset: one Undo takes the whole preset back", get ("depth"), 6.0f, 0.01f);
                 check ("preset: ... sensitivity too", get ("sens"), 50.0f, 0.01f);
-                expect ("preset: the box marks the settings as changed",
-                        pumpUntil ([&] { return presetBox->getText().endsWith ("*"); }));
+                expect ("preset: ... and its name, the box shows preset 1 again",
+                        pumpUntil ([&] { return presetBox->getSelectedId() == 1; }));
                 presetBox->setSelectedId (3, sendNotificationSync);
                 check ("preset: picking the same preset again loads it", get ("depth"), 9.0f, 0.01f);
                 expect ("preset: ... and the mark is gone", pumpUntil ([&] { return ! presetBox->getText().endsWith ("*"); }));
@@ -2887,11 +2889,13 @@ int main (int mainArgc, char* mainArgv[])
             proc->selectSlot (0);
             proc->presets.load (0);
             proc->copyActiveToOther();
+            setP ("depth", 7.0f);
             host.clear();
             proc->copyActiveToOther();
             check ("host: Copy is told to the host", (float) host.stateChanged, 1.0f, 0.0f);
             proc->undoManager.undo();
             check ("host: ... and its Undo", (float) host.stateChanged, 2.0f, 0.0f);
+            setP ("depth", 6.0f);
             host.clear();
             proc->selectSlot (1);
             check ("host: a switch to B with the same settings is told to the host", (float) host.stateChanged, 1.0f, 0.0f);
@@ -2992,6 +2996,8 @@ int main (int mainArgc, char* mainArgv[])
             proc->presets.load (0);
             settle();
         }
+
+        fails += presetAndTextChecks();
 
         say ("menus:");
         for (int theme = 1; theme <= 2; ++theme)
@@ -3140,4 +3146,264 @@ int main (int mainArgc, char* mainArgv[])
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
     return fails == 0 ? 0 : 4;
+}
+
+//==============================================================================
+// The preset's name (one for each A/B slot, part of Undo), numbers typed as text, why a preset was not saved, the name of
+// the one program. None of it needs a window. Returns the number of failed checks.
+static int presetAndTextChecks()
+{
+    int fails = 0;
+    auto expect = [&fails] (const String& what, bool ok)
+    {
+        fails += ok ? 0 : 1;
+        say (String (ok ? "  PASS " : "  FAIL ") + what);
+    };
+    auto shown = [] (TamerAudioProcessor& p) { return p.presets.getCurrentName() + (p.presets.isModified() ? " *" : ""); };
+    auto shows = [&] (const String& what, TamerAudioProcessor& p, const String& want)
+    {
+        expect (what + ": the box reads \"" + shown (p) + "\", want \"" + want + "\"", shown (p) == want);
+    };
+    // as the user does it: in a gesture, which is one step for Undo
+    auto turn = [] (TamerAudioProcessor& p, const char* id, float v)
+    {
+        auto* q = p.apvts.getParameter (id);
+        p.beginUndoStep();
+        q->beginChangeGesture();
+        q->setValueNotifyingHost (q->convertTo0to1 (v));
+        q->endChangeGesture();
+    };
+    auto value = [] (TamerAudioProcessor& p, const char* id)
+    {
+        auto* q = p.apvts.getParameter (id);
+        return q->convertFrom0to1 (q->getValue());
+    };
+    auto make = [] { return std::make_unique<TamerAudioProcessor>(); };   // (not on the stack: it is large)
+
+    const auto names = make()->presets.getNames();
+    const auto none = names[0], soft = names[1], hard = names[2];
+
+    say ("preset names, one for each A/B slot:");
+    {
+        auto owner = make();
+        auto& p = *owner;
+        p.presets.load (1);
+        p.selectSlot (1);
+        shows ("slot: B, never used before, starts as a copy of A, name included", p, soft);
+        p.presets.load (2);
+        p.selectSlot (0);
+        shows ("slot: back on A", p, soft);
+        expect ("slot: ... and it is the one chosen in the list", p.presets.getCurrentIndex() == 1);
+        p.selectSlot (1);
+        shows ("slot: on B again", p, hard);
+        turn (p, "depth", 10.0f);
+        p.selectSlot (0);
+        shows ("slot: a knob turned on B marks nothing on A", p, soft);
+        p.selectSlot (1);
+        shows ("slot: ... it does on B", p, hard + " *");
+
+        const String back[] = { soft, hard + " *", hard, soft, hard, soft, soft, none };
+        for (auto& want : back)
+        {
+            p.undoManager.undo();
+            shows ("slot: Undo", p, want);
+        }
+        expect ("slot: ... that was all of it", ! p.undoManager.canUndo() && p.getActiveSlot() == 0);
+        while (p.undoManager.canRedo())
+            p.undoManager.redo();
+        shows ("slot: Redo to the end", p, hard + " *");
+
+        p.presets.load (2);
+        p.copyActiveToOther();
+        p.selectSlot (0);
+        shows ("copy: A has the name of B", p, hard);
+        p.undoManager.undo();
+        p.undoManager.undo();
+        p.selectSlot (0);
+        shows ("copy: its Undo brings the name of A back", p, soft);
+        p.undoManager.undo();
+        p.undoManager.redo();
+        shows ("copy: (A again)", p, soft);
+    }
+    {
+        // Copy when both slots are the same already is no step for Undo
+        auto owner = make();
+        auto& p = *owner;
+        turn (p, "depth", 9.0f);
+        p.copyActiveToOther();
+        p.copyActiveToOther();
+        p.undoManager.undo();
+        p.undoManager.undo();
+        expect ("copy: a second Copy with nothing changed is no step of its own (Depth " + String (value (p, "depth"), 1) + ", want 6.0)",
+                std::abs (value (p, "depth") - 6.0f) < 0.01f);
+    }
+
+    say ("preset names in a session:");
+    {
+        auto owner = make();
+        auto& p = *owner;
+        turn (p, "depth", 4.0f);
+        p.presets.saveUser ("__slot__");
+        const int own = p.presets.getNames().indexOf ("__slot__");
+        p.selectSlot (1);
+        p.presets.load (2);
+        turn (p, "sens", 20.0f);
+        MemoryBlock mb;
+        p.getStateInformation (mb);
+
+        auto opened = make();
+        opened->setStateInformation (mb.getData(), (int) mb.getSize());
+        shows ("session: B as it was", *opened, hard + " *");
+        opened->selectSlot (0);
+        shows ("session: A as it was", *opened, "__slot__");
+        expect ("session: ... it is the user's preset in the list", opened->presets.getCurrentIndex() == own && opened->presets.isCurrentUser());
+        opened->selectSlot (1);
+        shows ("session: B after a look at A", *opened, hard + " *");
+
+        // saved again without a look at the other slot: nothing is lost
+        auto second = make(), third = make();
+        MemoryBlock mb2;
+        second->setStateInformation (mb.getData(), (int) mb.getSize());
+        second->getStateInformation (mb2);
+        third->setStateInformation (mb2.getData(), (int) mb2.getSize());
+        third->selectSlot (0);
+        shows ("session: A after saving twice", *third, "__slot__");
+
+        // a session from before the slots had names of their own: it opens as it always did, the one name stays on both
+        auto xml = StateAccess::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        for (const char* tag : { "AB0", "AB1" })
+            if (auto* e = xml != nullptr ? xml->getChildByName (tag) : nullptr)
+                e->removeAllAttributes();
+        MemoryBlock older;
+        if (xml != nullptr)
+            StateAccess::copyXmlToBinary (*xml, older);
+        auto old = make();
+        old->setStateInformation (older.getData(), (int) older.getSize());
+        shows ("session: an older one, B", *old, hard + " *");
+        old->selectSlot (0);
+        shows ("session: an older one, A", *old, hard + " *");
+        expect ("session: ... with the settings of A", std::abs (value (*old, "depth") - 4.0f) < 0.01f);
+
+        tamer::PresetManager::getUserDirectory().getChildFile ("__slot__.xml").deleteFile();
+    }
+
+    say ("preset names and Undo:");
+    {
+        auto owner = make();
+        auto& p = *owner;
+        p.presets.load (2);
+        p.undoManager.undo();
+        shows ("undo: a preset load", p, none);
+        expect ("undo: ... and it is the one chosen in the list", p.presets.getCurrentIndex() == 0);
+        p.undoManager.redo();
+        shows ("undo: Redo", p, hard);
+        turn (p, "depth", 5.0f);
+        p.presets.load (1);
+        p.undoManager.undo();
+        shows ("undo: a load over changed settings", p, hard + " *");
+        p.undoManager.undo();
+        shows ("undo: ... and the change", p, hard);
+
+        // the same settings under another name: the name alone is the step
+        p.presets.saveUser ("__same__");
+        p.presets.load (2);
+        p.undoManager.undo();
+        shows ("undo: a load that changes the name only", p, "__same__");
+        tamer::PresetManager::getUserDirectory().getChildFile ("__same__.xml").deleteFile();
+    }
+    {
+        // a value comes back from Undo and from the other slot with another last bit: that is no change
+        int afterUndo = 0, afterSlots = 0;
+        for (int preset = 0; preset < 7; ++preset)
+        {
+            auto owner = make();
+            auto& p = *owner;
+            p.presets.load (preset);
+            turn (p, "n2_freq", 2500.0f);
+            p.undoManager.undo();
+            afterUndo += p.presets.isModified() ? 1 : 0;
+            p.selectSlot (1);
+            turn (p, "n2_freq", 2500.0f);
+            p.selectSlot (0);
+            afterSlots += p.presets.isModified() ? 1 : 0;
+        }
+        expect ("star: gone after a node was moved and Undo (still there on " + String (afterUndo) + " of 7 presets)", afterUndo == 0);
+        expect ("star: none after A/B there and back (there on " + String (afterSlots) + " of 7)", afterSlots == 0);
+        auto owner = make();
+        turn (*owner, "n2_freq", value (*owner, "n2_freq") * 1.001f);
+        expect ("star: there after a change of a thousandth of a frequency", owner->presets.isModified());
+    }
+
+    say ("typed numbers:");
+    {
+        auto owner = make();
+        auto& p = *owner;
+        struct Typed { const char* id; const char* text; float want; };
+        const Typed typed[] = {
+            // a decimal comma, also with three digits after it
+            { "n0_width", u8"0,125", 0.125f }, { "n0_width", u8",5", 0.5f }, { "n0_width", u8"1,250 oct", 1.25f }, { "depth", u8"3,5", 3.5f },
+            { "depth", u8"3,500", 3.5f }, { "n0_freq", u8"0,850k", 850.0f }, { "n0_freq", u8"1200,5", 1200.5f }, { "release", u8"120,500", 120.5f },
+            // thousands, where the control reaches 1000
+            { "n0_freq", u8"1,200", 1200.0f }, { "n0_freq", u8"12,500 Hz", 12500.0f }, { "n0_freq", u8"1 200", 1200.0f },
+            { "n0_freq", u8"1,200.5", 1200.5f }, { "s0_freq", u8"1 200,5 Hz", 1200.5f }, { "n0_freq", u8"1,200k", 1200.0f },
+            { "n0_freq", u8"1\u00a0200", 1200.0f }, { "n0_freq", u8"1\u2009200", 1200.0f }, { "n0_freq", u8"1'200", 1200.0f }, { "n0_freq", u8"12\u2019500", 12500.0f },
+            // the first number only: digits are not joined over what stands between them
+            { "n0_width", u8"1/3", 1.0f }, { "depth", u8"4:1", 4.0f }, { "depth", u8"5-6", 5.0f }, { "n0_freq", u8"12k5", 12000.0f },
+            { "s0_freq", u8"2k - 4k", 2000.0f }, { "mix", u8"50 60", 50.0f }, { "q", u8"1.5.2", 1.5f },
+            // signs, and what a Korean keyboard types in full width
+            { "output", u8"- 3", -3.0f }, { "output", u8"+3", 3.0f }, { "output", u8"\u22123,5", -3.5f }, { "output", u8"\u20133.5", -3.5f },
+            { "output", u8"\u20143.5", -3.5f }, { "output", u8"\uff0d\uff13\uff0e\uff15", -3.5f }, { "output", u8"\uff0b\uff13\uff0c\uff15", 3.5f },
+            { "depth", u8"\uff14\uff1a\uff11", 4.0f }, { "s0_amt", u8"\uff0d\uff13\uff10\uff05", -30.0f }, { "n0_freq", u8"\uff11\uff0c\uff12\uff10\uff10", 1200.0f },
+            { "n0_freq", u8"\uff12\uff4b", 2000.0f }, { "thresh", u8"\u201445", -45.0f }, { "thresh", u8"45", -45.0f },
+            // as it always was
+            { "n0_freq", u8"1.2 kHz", 1200.0f }, { "n0_freq", u8"2,5k", 2500.0f }, { "n0_freq", u8"850", 850.0f }, { "n0_width", u8".5", 0.5f },
+        };
+        for (auto& t : typed)
+        {
+            auto* q = p.apvts.getParameter (t.id);
+            q->setValueNotifyingHost (q->getDefaultValue());
+            const float got = q->convertFrom0to1 (q->getValueForText (String::fromUTF8 (t.text)));
+            expect (String (t.id) + " \"" + String::fromUTF8 (t.text) + "\": got " + String (got, 3) + ", want " + String (t.want, 3),
+                    std::abs (got - t.want) <= 0.001f + 1.0e-4f * std::abs (t.want));
+        }
+        // what a parameter shows is read back as what it shows (10 kHz reads "10.00 kHz" when it is a last bit below that)
+        int other = 0;
+        for (auto* q : p.getParameters())
+            for (int i = 0; i <= 100; ++i)
+            {
+                q->setValueNotifyingHost ((float) i / 100.0f);
+                const auto text = q->getCurrentValueAsText();
+                q->setValueNotifyingHost (q->getValueForText (text));
+                other += q->getCurrentValueAsText().replace ("10.00 kHz", "10.0 kHz") == text ? 0 : 1;
+            }
+        expect ("every value text is read back as the same text (" + String (other) + " are not)", other == 0);
+    }
+
+    say ("a preset that is not saved:");
+    {
+        using SaveError = tamer::PresetManager::SaveError;
+        auto owner = make();
+        auto& presets = owner->presets;
+        const auto folder = tamer::PresetManager::getUserDirectory();
+        auto why = SaveError::None;
+        expect ("save: an empty name is refused", ! presets.saveUser ("  ", &why) && why == SaveError::NoName);
+        why = SaveError::None;
+        expect ("save: ... and one of characters a file name cannot have", ! presets.saveUser ("???", &why) && why == SaveError::NoName);
+        const auto file = folder.getSiblingFile ("no folder");
+        file.replaceWithText ("x");
+        tamer::PresetManager::setUserDirectoryForTesting (file.getChildFile ("Presets"));
+        expect ("save: a folder that cannot be written is another reason", ! presets.saveUser ("__why__", &why) && why == SaveError::CannotWrite);
+        expect ("save: ... the name shown stays", presets.getCurrentName() == none);
+        tamer::PresetManager::setUserDirectoryForTesting (folder);
+        file.deleteFile();
+        expect ("save: no reason after a success", presets.saveUser ("__why__", &why) && why == SaveError::None);
+        folder.getChildFile ("__why__.xml").deleteFile();
+    }
+
+    say ("the program a host lists:");
+    {
+        auto owner = make();
+        expect ("program: it has a name (\"" + owner->getProgramName (0) + "\")", owner->getNumPrograms() == 1 && owner->getProgramName (0) == "Default");
+    }
+    return fails;
 }

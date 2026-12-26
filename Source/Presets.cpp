@@ -1,5 +1,6 @@
 #include "Presets.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -116,9 +117,26 @@ void PresetManager::takeSnapshot()
     modifiedOnLoad = false;
 }
 
+// (a value does not come back from Undo or from an A/B slot to the last bit)
+bool PresetManager::sameValues (const std::vector<float>& a, const std::vector<float>& b)
+{
+    return std::equal (a.begin(), a.end(), b.begin(), b.end(), [] (float x, float y) { return std::abs (x - y) < 1.0e-6f; });
+}
+
 bool PresetManager::isModified() const
 {
-    return modifiedOnLoad || currentValues() != snapshot;
+    return modifiedOnLoad || ! sameValues (currentValues(), snapshot);
+}
+
+bool PresetManager::isModified (const Current& c, const std::vector<float>& values)
+{
+    return c.modifiedOnLoad || ! sameValues (values, c.snapshot);
+}
+
+bool PresetManager::Current::operator== (const Current& other) const
+{
+    return name == other.name && isUser == other.isUser && modifiedOnLoad == other.modifiedOnLoad
+        && sameValues (snapshot, other.snapshot);
 }
 
 int PresetManager::getNumFactory() const { return (int) factory().size(); }
@@ -135,23 +153,38 @@ juce::StringArray PresetManager::getNames() const
 
 juce::String PresetManager::getCurrentName() const { return currentName; }
 
-void PresetManager::setCurrentFromState (const juce::String& name, bool modified, int savedAsUser)
+int PresetManager::indexOfFactory (const juce::String& name) const
 {
-    currentName = name;
-    // A user preset may have the name of a factory preset: the session says which of the two it was.
-    // Sessions from before 1.4.0 do not: then the factory one is meant, unless only a user preset has the name.
-    int f = -1;
     for (int i = 0; i < getNumFactory(); ++i)
         if (juce::String::fromUTF8 (factory()[(size_t) i].name) == name)
-            f = i;
-    const int u = indexOfUser (name);
-    currentIsUser = savedAsUser == 1 || (f < 0 && u >= 0);
+            return i;
+    return -1;
+}
+
+PresetManager::Current PresetManager::getCurrent() const
+{
+    return { currentName, currentIsUser, snapshot, modifiedOnLoad };
+}
+
+void PresetManager::setCurrent (const Current& c)
+{
+    currentName = c.name;
+    currentIsUser = c.isUser;
+    snapshot = c.snapshot;
+    modifiedOnLoad = c.modifiedOnLoad;
+    const int u = indexOfUser (currentName);
     if (currentIsUser)
         currentIndex = u >= 0 ? getNumFactory() + u : -1;   // its file is not on this computer: not in the list
     else
-        currentIndex = f;
-    takeSnapshot();
-    modifiedOnLoad = modified;
+        currentIndex = indexOfFactory (currentName);
+}
+
+PresetManager::Current PresetManager::fromState (const juce::String& name, bool modified, int savedAsUser, std::vector<float> values) const
+{
+    // A user preset may have the name of a factory preset: the session says which of the two it was.
+    // Sessions from before 1.4.0 do not: then the factory one is meant, unless only a user preset has the name.
+    const bool isUser = savedAsUser == 1 || (indexOfFactory (name) < 0 && indexOfUser (name) >= 0);
+    return { name, isUser, std::move (values), modified };
 }
 
 // Sets every parameter a preset governs once, straight to the preset's value or else to its default, and leaves alone
@@ -209,13 +242,12 @@ bool PresetManager::load (int index)
         }
     }
     apply (values);
-    if (onEndLoad != nullptr)
-        onEndLoad();
-
     currentIndex = index;
     currentIsUser = index >= nF;
     currentName = getNames()[index];
     takeSnapshot();
+    if (onEndLoad != nullptr)
+        onEndLoad();
     if (onCurrentChanged != nullptr)
         onCurrentChanged();
     return true;
@@ -243,12 +275,17 @@ void PresetManager::step (int delta)
     }
 }
 
-bool PresetManager::saveUser (const juce::String& rawName)
+bool PresetManager::saveUser (const juce::String& rawName, SaveError* why)
 {
+    SaveError ignored;
+    auto& error = why != nullptr ? *why : ignored;
+
+    error = SaveError::NoName;
     const auto name = juce::File::createLegalFileName (rawName.trim());
     if (name.isEmpty())
         return false;
 
+    error = SaveError::CannotWrite;
     auto dir = getUserDirectory();
     if (! dir.createDirectory())
         return false;
@@ -261,6 +298,7 @@ bool PresetManager::saveUser (const juce::String& rawName)
     if (! xml->writeTo (file))
         return false;
 
+    error = SaveError::None;
     currentName = name;
     currentIsUser = true;
     refresh();   // finds the saved file by name among the user presets (also when a factory preset has that name)
