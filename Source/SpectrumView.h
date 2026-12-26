@@ -43,10 +43,18 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
+    /** Simple view: the Amount curve only, no hold line, the threshold only when it is in use, and above the plot the
+        largest cut of this moment in large type. The curve that Full edits (saved with the session) stays as it is. */
+    void setSimple (bool);
+    /** Simple view: width at the right end of the line above the plot that something else stands on. */
+    void setHeaderRoom (int px);
+
     /** What the hint bar says about the place the mouse is at. */
     juce::String getHint() const;
-    static constexpr int kHeaderHeight = 34;   // curve buttons, sidechain state, largest cut
-    static constexpr int kAxisHeight = 24;     // frequencies under the plot
+    int headerHeight() const noexcept { return simple ? 44 : 34; }   // curve buttons, sidechain state, largest cut
+    static constexpr int kAxisHeight = 24;                           // frequencies under the plot
+    int plotRight() const noexcept { return (int) plot.getRight(); }
+    bool isDragging() const noexcept { return drag != Drag::None; }
 
     /** Called from the editor timer. */
     void tick();
@@ -83,6 +91,9 @@ public:
     juce::Rectangle<float> testThreshLabelArea() const { return threshLabelArea; }
     juce::Rectangle<float> testCurveScaleArea (int i) const { return curveScaleArea[i]; }   // top, middle, bottom; empty: left out
     float testCurveYAt (float x) const { return curveY (curve, x); }
+    float testNowDb() const { return now().db; }
+    juce::String testNowText() const { return nowText; }
+    bool testThresholdShown() const { return thresholdShown(); }
     static float testNodeRadius();
     juce::String testGrLabelText() const { return grLabelText; }
     void testResetGrPeak() { resetGrPeak(); }
@@ -93,6 +104,8 @@ public:
     void testShowNodeMenu (int i, juce::Component* parent) { showNodeMenu (i, parent); }
 
 private:
+    struct Cut { float db = 0.0f, hz = 0.0f; };
+
     struct NodeRefs
     {
         juce::RangedAudioParameter* on = nullptr;
@@ -134,6 +147,10 @@ private:
     void drawCurve (juce::Graphics&, Curve, bool active) const;
     void drawAxes (juce::Graphics&);
     void drawHeader (juce::Graphics&);
+    float drawNow (juce::Graphics&);           // Simple: the largest cut of this moment; returns where it ends
+    void trackNow (const tamer::DisplayFrame*, double ms);
+    Cut now() const noexcept { return nowCut.db >= nowCutBefore.db ? nowCut : nowCutBefore; }
+    bool thresholdShown() const;
     float curveY (Curve, float x) const;
     bool curveRunsThrough (juce::Rectangle<float> box) const;   // the curve being edited, or one of its nodes
     void placeCurveScale();
@@ -147,6 +164,8 @@ private:
 
     juce::TextButton amountButton { "Amount" }, sensButton { "Sensitivity" };
     Curve curve = Curve::Amount;
+    bool simple = false;
+    int headerRoom = 0;
     ScStatus scStatus = ScStatus::Off;
 
     juce::Rectangle<float> plot;
@@ -155,6 +174,9 @@ private:
     std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {}, redMax {};
     double lastUpdateMs = 0.0, lastFrameMs = 0.0;
     float grPeakDb = 0.0f, grPeakHz = 0.0f;   // largest cut since the last reset, and where
+    Cut nowCut, nowCutBefore;                  // largest cut of this half of a second or so, and of the one before
+    double nowUntilMs = 0.0;
+    juce::String nowText;
     juce::Rectangle<float> grLabelArea;         // "Max ..." text in the header: click = reset
     juce::Rectangle<float> threshLabelArea, curveScaleArea[3];   // where these texts are free of the curve and its nodes
     bool pressOnLabel = false;                  // the click sequence under way began on that text

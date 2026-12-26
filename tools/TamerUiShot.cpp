@@ -139,9 +139,7 @@ static void findCrampedText (Component& c, LookAndFeel& lf, StringArray& out)
     else if (auto* b = dynamic_cast<TextButton*> (&c))
     {
         const auto font = lf.getTextButtonFont (*b, b->getHeight());
-        const int cornerSize = jmin (b->getHeight(), b->getWidth()) / 2;
-        const int indent = jmin (roundToInt (font.getHeight() * 0.6f), 2 + cornerSize / 2);
-        const int room = b->getWidth() - 2 * indent;
+        const int room = b->getWidth() - 2 * 5;   // (the look draws it across the whole button; this much is to stay free)
         const int need = GlyphArrangement::getStringWidthInt (font, b->getButtonText());
         noteTightness (b->getButtonText(), need, room);
         if (need > room)
@@ -167,6 +165,67 @@ static void findCrampedText (Component& c, LookAndFeel& lf, StringArray& out)
     for (auto* child : c.getChildren())
         if (child->isVisible())
             findCrampedText (*child, lf, out);
+}
+
+// The pictures of both views, for the README and to look at: both themes at 100 % and 200 %, the smallest window, Simple
+// with settings that only Full shows, and what one hears while a listening mode is on.
+static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& audio, const String& prefix)
+{
+    using namespace tamer;
+    SharedResourcePointer<ThemeManager> look;
+    auto set = [&proc] (const char* id, float v) { auto* p = proc.apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    auto take = [&] (ThemeId theme, ViewId view, float scale, int w, int h, const String& name)
+    {
+        look->setTheme (theme);
+        look->setScale (scale);
+        look->setView (view);
+        std::unique_ptr<AudioProcessorEditor> ed (proc.createEditor());
+        ed->setSize (roundToInt ((float) w * scale), roundToInt ((float) h * scale));
+        AudioBuffer<float> buf;
+        MidiBuffer midi;
+        constexpr int block = 512;
+        for (int pos = 0; pos < audio.getNumSamples(); pos += block)
+        {
+            const int n = jmin (block, audio.getNumSamples() - pos);
+            buf.makeCopyOf (AudioBuffer<float> (const_cast<float* const*> (audio.getArrayOfReadPointers()), audio.getNumChannels(), pos, n));
+            proc.processBlock (buf, midi);
+            if ((pos / block) % 4 == 0)
+                MessageManager::getInstance()->runDispatchLoopUntil (1);
+        }
+        MessageManager::getInstance()->runDispatchLoopUntil (40);
+        savePng (*ed, File (prefix + "_" + name + ".png"));
+    };
+
+    for (const auto theme : { ThemeId::Sakura, ThemeId::Dark })
+    {
+        const String t = theme == ThemeId::Dark ? "_dark" : "";
+        take (theme, ViewId::Simple, 1.0f, 1120, 680, "simple" + t);
+        take (theme, ViewId::Full, 1.0f, 1120, 680, "full" + t);
+        take (theme, ViewId::Simple, 2.0f, 1120, 680, "simple" + t + "_200");
+        take (theme, ViewId::Full, 2.0f, 1120, 680, "full" + t + "_200");
+        take (theme, ViewId::Simple, 1.0f, 900, 560, "simple" + t + "_min");
+        take (theme, ViewId::Full, 1.0f, 900, 560, "full" + t + "_min");
+        take (theme, ViewId::Simple, 1.0f, 1700, 1000, "simple" + t + "_large");
+
+        set ("attack", 1.0f);
+        set ("slope", 3.0f);
+        set ("s0_on", 1.0f);
+        set ("s0_amt", 40.0f);
+        set ("delta", 1.0f);
+        set ("autogain", 1.0f);
+        take (theme, ViewId::Simple, 1.0f, 1120, 680, "simple" + t + "_hidden");
+        set ("delta", 0.0f);
+        set ("sc", 1.0f);
+        take (theme, ViewId::Simple, 1.0f, 900, 560, "simple" + t + "_sc_min");
+        for (auto* id : { "attack", "slope", "s0_on", "s0_amt", "autogain", "sc" })
+        {
+            auto* p = proc.apvts.getParameter (id);
+            p->setValueNotifyingHost (p->getDefaultValue());
+        }
+    }
+    look->setTheme (ThemeId::Sakura);
+    look->setScale (1.0f);
+    look->setView (ViewId::Simple);
 }
 
 int main (int mainArgc, char* mainArgv[])
@@ -214,6 +273,20 @@ int main (int mainArgc, char* mainArgv[])
     const int block = 512;
     proc->setPlayConfigDetails (nCh, nCh, sr, block);
     proc->prepareToPlay (sr, block);
+
+    // fourth argument "pictures": only the pictures of both views
+    if (argc > 4 && String (argv[4]) == "pictures")
+    {
+        takePictures (*proc, in, prefix);
+        testRoot.deleteRecursively();
+        return picturesNotWritten;
+    }
+
+    // The checks below are about the Full view, where every control is: chosen as if in an earlier window, and saved.
+    {
+        SharedResourcePointer<tamer::ThemeManager> look;
+        look->setView (tamer::ViewId::Full);
+    }
 
     std::unique_ptr<AudioProcessorEditor> ed (proc->createEditor());
     ed->setSize (1120, 680);
@@ -897,6 +970,7 @@ int main (int mainArgc, char* mainArgv[])
             o.millisecondsBeforeSaving = -1;
             PropertiesFile pf (settingsFile, o);
             pf.setValue ("theme", name);
+            pf.setValue ("view", "Full");   // (these checks and the ones after them are about the Full view)
             pf.saveIfNeeded();
         };
         auto reopen = [&]

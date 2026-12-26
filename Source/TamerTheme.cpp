@@ -60,6 +60,8 @@ namespace
         p.buttonOnText = juce::Colours::white;
         p.bypassOn = c (0xffa83c3c);
         p.bypassOnText = juce::Colours::white;
+        p.listenOn = c (0xfff2a93b);
+        p.listenOnText = c (0xff14171e);
         p.popupBg = c (0xff151924);
         p.popupHighlight = c (0xff2a3040);
         p.popupHighlightText = juce::Colours::white;
@@ -119,6 +121,8 @@ namespace
         p.buttonOnText = c (0xff4a2633);
         p.bypassOn = c (0xffef8396);   // clearly deeper than the other "on" buttons: bypass must not go unnoticed
         p.bypassOnText = c (0xff4a1428);
+        p.listenOn = c (0xffb03462);
+        p.listenOnText = juce::Colours::white;
         p.popupBg = c (0xfffff7fa);
         p.popupHighlight = c (0xfff9d6e2);
         p.popupHighlightText = c (0xff4a2633);
@@ -204,10 +208,20 @@ float ThemeManager::loadSavedScale()
     return v >= 0.75f && v <= 2.0f ? v : 1.0f;   // anything else is no scale this window has
 }
 
+ViewId ThemeManager::loadSavedView()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return ViewId::Simple;
+    juce::PropertiesFile props (file, settingsOptions());
+    return props.getValue ("view") == "Full" ? ViewId::Full : ViewId::Simple;
+}
+
 ThemeManager::ThemeManager()
 {
     gTheme = (int) loadSaved();
     scale = loadSavedScale();
+    view = loadSavedView();
 }
 
 void ThemeManager::save (const juce::String& key, const juce::var& value)
@@ -228,6 +242,13 @@ void ThemeManager::setScale (float s)
 {
     scale = juce::jlimit (0.75f, 2.0f, s);
     save ("scale", scale);
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::setView (ViewId v)
+{
+    view = v;
+    save ("view", v == ViewId::Full ? "Full" : "Simple");
     sendSynchronousChangeMessage();
 }
 

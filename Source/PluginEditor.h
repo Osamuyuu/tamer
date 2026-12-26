@@ -6,7 +6,8 @@
 #include "SpectrumView.h"
 #include "TamerLookAndFeel.h"
 
-/** Rotary knob with an editable value box above and a name below. */
+/** Rotary knob with an editable value box above and a name below. The Simple view draws it larger, with a line under the
+    name that says in a few words what it does. */
 class Knob : public juce::Component
 {
 public:
@@ -14,6 +15,9 @@ public:
           bool bipolar = false);
     void resized() override;
     void applyThemeColours();
+    void setLarge (bool);
+    void setCaption (const juce::String& text) { caption.setText (text, juce::dontSendNotification); }
+    void finishTyping() { valueLabel.hideEditor (false); }   // what has been typed so far counts
     juce::String getDefaultText() const { return param->getText (param->getDefaultValue(), 0); }
 
 private:
@@ -22,7 +26,8 @@ private:
 
     juce::RangedAudioParameter* param = nullptr;
     juce::Slider slider;
-    juce::Label valueLabel, nameLabel;
+    juce::Label valueLabel, nameLabel, caption;
+    bool large = false;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
@@ -35,8 +40,10 @@ public:
     void paint (juce::Graphics&) override;
     float testLevel (int i) const noexcept { return level[i]; }   // UI test
     float testHold (int i) const noexcept { return hold[i]; }
+    void setHeaderHeight (int h) { headerHeight = h; repaint(); }   // numbers above the bars: as high as what is above the plot
 
 private:
+    int headerHeight = 38;
     TamerAudioProcessor& proc;
     float level[4] { -100.0f, -100.0f, -100.0f, -100.0f };
     float hold[4] { -100.0f, -100.0f, -100.0f, -100.0f };
@@ -100,6 +107,10 @@ public:
 
     /** UI test: one tick of the editor's timer right now (meters, spectrum, sidechain status, preset box). */
     void testTick() { timerCallback(); }
+    /** Settings that only the Full view shows, are not at their default and have an effect now: "Attack 1.0 ms", ... */
+    juce::StringArray hiddenSettings() const;
+    tamer::ViewId getView() const noexcept { return view; }
+
     /** UI test: the hint bar behaves as if the mouse were over this component. */
     void testHintFor (juce::Component* c) { testHintTarget = c; }
 
@@ -113,11 +124,17 @@ private:
     };
 
     void timerCallback() override;
-    void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme or scale changed (any Tamer window)
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme, scale or view changed (any Tamer window)
     void applyScale (float);
+    void applyView (tamer::ViewId);
+    void refreshSwitch();
+    void refreshListenMark();
     void paintContent (juce::Graphics&);
     void layoutContent();
     void layoutHeader (juce::Rectangle<int>);
+    void layoutSimple (juce::Rectangle<int>);
+    void layoutFull (juce::Rectangle<int>);
+    void layoutDisplay (juce::Rectangle<int>);
     void applyTheme();
     void applyThemeColours();
     void refreshPresetBox();
@@ -134,8 +151,11 @@ private:
     tamer::TamerLookAndFeel lnf;
     Content content { *this };
     float scale = 1.0f;
+    tamer::ViewId view = tamer::ViewId::Full;
+    bool viewWaits = false;   // chosen in the middle of a drag: it comes when the mouse lets go
 
     GearButton gearButton;
+    juce::TextButton simpleButton { "Simple" }, fullButton { "Full" };
     juce::ComboBox presetBox;
     juce::TextButton prevButton { "<" }, nextButton { ">" }, saveButton { "Save" };
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
@@ -147,7 +167,8 @@ private:
     juce::Rectangle<int> knobRow, titleArea;
 
     juce::TextButton autoGainButton { "Auto Gain" };
-    juce::Label autoGainValue;
+    juce::Label autoGainValue, autoGainCaption;
+    juce::TextButton listenMark;   // Simple view: "LISTEN: DELTA" while on; a click switches it off
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoGainAttachment;
     juce::Rectangle<int> groupSeparators[2];
 

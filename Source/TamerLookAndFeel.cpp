@@ -160,7 +160,11 @@ void TamerLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& l)
     {
         g.setFont (getLabelFont (l));
         g.setColour (l.isEnabled() ? l.findColour (juce::Label::textColourId) : pal().textOff);
-        g.drawText (l.getText(), getLabelBorderSize (l).subtractedFrom (l.getLocalBounds()), l.getJustificationType(), true);
+        const auto area = getLabelBorderSize (l).subtractedFrom (l.getLocalBounds());
+        if (l.getText().containsChar ('\n'))
+            g.drawFittedText (l.getText(), area, l.getJustificationType(), 2, 1.0f);
+        else
+            g.drawText (l.getText(), area, l.getJustificationType(), true);
     }
     if (l.isEnabled() || ! l.isBeingEdited())
         g.setColour (l.findColour (juce::Label::outlineColourId));
@@ -178,10 +182,18 @@ void TamerLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectang
                                        shortcutKeyText, icon, isActive ? textColour : &dim);
 }
 
-juce::Font TamerLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return pxFont (14.0f); }
+juce::Font TamerLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return h > 36 ? pxFont (18.0f, true) : pxFont (14.0f); }
 juce::Font TamerLookAndFeel::getComboBoxFont (juce::ComboBox&) { return pxFont (14.0f); }
 juce::Font TamerLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font TamerLookAndFeel::getPopupMenuFont() { return pxFont (14.0f); }
+
+// the text gets all the room up to the arrow
+void TamerLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    label.setBorderSize ({ 0, 6, 0, 2 });
+    label.setBounds (1, 1, box.getWidth() - 22, box.getHeight() - 2);
+    label.setFont (getComboBoxFont (box));
+}
 
 void TamerLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
 {

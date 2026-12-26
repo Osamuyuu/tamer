@@ -16,6 +16,7 @@ namespace
     constexpr float kSpecReleaseDbPerS = 40.0f;
     constexpr float kRedReleaseDbPerS = 30.0f;
     constexpr float kNodeRadius = 7.5f;
+    constexpr double kNowMs = 600.0;           // Simple view: a largest cut stays readable for one to two times this
     constexpr float kTextPx = 14.0f;           // axes, scales, labels in the plot
     constexpr float kTextH = 18.0f;            // the height of a line of it
     constexpr float kGrBase = 0.07f;           // the reduction hangs from this part of the height
@@ -87,6 +88,40 @@ SpectrumView::SpectrumView (TamerAudioProcessor& p) : proc (p)
     setCurve (proc.uiCurveMode == 1 ? Curve::Sens : Curve::Amount);
 }
 
+void SpectrumView::setSimple (bool s)
+{
+    if (s == simple)
+        return;
+    stopDrag();
+    simple = s;
+    curve = ! simple && proc.uiCurveMode == 1 ? Curve::Sens : Curve::Amount;
+    amountButton.setToggleState (curve == Curve::Amount, juce::dontSendNotification);
+    sensButton.setToggleState (curve == Curve::Sens, juce::dontSendNotification);
+    amountButton.setVisible (! simple);
+    sensButton.setVisible (! simple);
+    hoverNode = wheelNode = wheelHoldNode = -1;
+    hoverThresh = false;
+    notice.clear();
+    resized();
+    repaint();
+}
+
+void SpectrumView::setHeaderRoom (int px)
+{
+    if (px != headerRoom)
+    {
+        headerRoom = px;
+        repaint (header);
+    }
+}
+
+// In the Simple view the line is there when it does something: Threshold or Slope moved away from the default.
+bool SpectrumView::thresholdShown() const
+{
+    auto atDefault = [] (const juce::RangedAudioParameter* p) { return p->getCurrentValueAsText() == p->getText (p->getDefaultValue(), 0); };
+    return ! simple || ! atDefault (threshP) || ! atDefault (slopeP);
+}
+
 SpectrumView::~SpectrumView()
 {
     stopDrag();
@@ -134,6 +169,11 @@ juce::String SpectrumView::getHint() const
         return ko (u8"Threshold — 이 선보다 작은 소리는 건드리지 않습니다   위아래로 끌기: 조절");
     if (mouseInside && ! grLabelArea.isEmpty() && grLabelArea.contains (mousePos))
         return ko (u8"가장 많이 깎인 양과 그 주파수 — 클릭하면 지우고 다시 기록");
+    if (simple && mouseInside && plot.contains (mousePos))
+        return pal().light ? ko (u8"분홍 = 들어온 소리   파랑 = 지금 깎는 양   선 = 어디를 깎을지: 점을 끌어서 옮기고, 더블클릭으로 추가·삭제")
+                           : ko (u8"회색 = 들어온 소리   초록 = 지금 깎는 양   흰 선 = 어디를 깎을지: 점을 끌어서 옮기고, 더블클릭으로 추가·삭제");
+    if (simple && mouseInside && header.toFloat().contains (mousePos))
+        return ko (u8"지금 가장 많이 깎고 있는 양과 그 주파수");
     return {};
 }
 
@@ -158,11 +198,11 @@ int SpectrumView::nearestGrid (float hz) const
 void SpectrumView::resized()
 {
     // the room beside the plot follows the widths of the numbers in it: every system has its own font
-    header = getLocalBounds().removeFromTop (kHeaderHeight);
+    header = getLocalBounds().removeFromTop (headerHeight());
     const auto font = pxFont (kTextPx);
-    plot = getLocalBounds().toFloat().withTrimmedTop ((float) kHeaderHeight + 4.0f).withTrimmedBottom ((float) kAxisHeight)
+    plot = getLocalBounds().toFloat().withTrimmedTop ((float) headerHeight() + 4.0f).withTrimmedBottom ((float) kAxisHeight)
                                      .withTrimmedLeft ((float) textWidth (font, "-120") + 10.0f)
-                                     .withTrimmedRight ((float) textWidth (font, "-18 dB") + 14.0f);
+                                     .withTrimmedRight ((float) juce::jmax (textWidth (font, "-18 dB"), textWidth (font, ko (u8"깎는 양"))) + 12.0f);
     int x = juce::roundToInt (plot.getX());
     for (auto* b : { &amountButton, &sensButton })
     {
@@ -318,7 +358,7 @@ int SpectrumView::nodeForPointer (juce::Point<float> p) const
 
 bool SpectrumView::nearThreshold (juce::Point<float> p) const
 {
-    return plot.contains (p) && std::abs (p.y - yForDb (plain (threshP))) < 7.0f;
+    return thresholdShown() && plot.contains (p) && std::abs (p.y - yForDb (plain (threshP))) < 7.0f;
 }
 
 //==============================================================================
@@ -334,6 +374,7 @@ void SpectrumView::tick()
     const bool fresh = proc.engine.fetchDisplay (f);
     if (fresh)
         lastFrameMs = now;
+    trackNow (fresh ? &f : nullptr, now);
     if (! fresh && now - lastFrameMs < 250.0)
     {
         repaint();
@@ -378,6 +419,23 @@ void SpectrumView::tick()
         }
     }
     repaint();
+}
+
+// The largest cut of the last moment: a larger one shows at once, a smaller one when the larger is about a second old, so
+// that the number can be read. With no new audio it goes out after the same time.
+void SpectrumView::trackNow (const DisplayFrame* f, double ms)
+{
+    if (ms >= nowUntilMs)
+    {
+        nowCutBefore = nowCut;
+        nowCut = {};
+        nowUntilMs = ms + kNowMs;
+    }
+    if (f == nullptr || bypassRaw->load() >= 0.5f)
+        return;
+    for (int i = 0; i < f->G; ++i)
+        if (f->freq[i] >= kFMin && f->redPeakDb[i] > nowCut.db)
+            nowCut = { f->redPeakDb[i], f->freq[i] };
 }
 
 //==============================================================================
@@ -428,7 +486,7 @@ void SpectrumView::placeCurveScale()
         {
             const juce::Rectangle<float> box (plot.getX() + 5.0f, top, w, kTextH);
             auto through = [&box] (float line) { return line > box.getY() - 1.0f && line < box.getBottom() + 1.0f; };
-            if (plot.contains (box) && ! through (base) && ! through (ty) && ! curveRunsThrough (box))
+            if (plot.contains (box) && ! through (base) && ! (thresholdShown() && through (ty)) && ! curveRunsThrough (box))
             {
                 curveScaleArea[k] = box;
                 break;
@@ -566,10 +624,43 @@ void SpectrumView::drawAxes (juce::Graphics& g)
         const float y = base + (float) (6 * k) * pxPerDb;
         const juce::Rectangle<float> box (plot.getRight() + 9.0f, y - kTextH * 0.5f, (float) getWidth() - plot.getRight() - 9.0f, kTextH);
         g.fillRect (juce::Rectangle<float> (plot.getRight() + 1.0f, y - 0.75f, 5.0f, 1.5f));
-        g.drawText (k == 0 ? juce::String ("GR") : "-" + juce::String (6 * k) + " dB", box, juce::Justification::centredLeft, false);
+        g.drawText (k > 0 ? "-" + juce::String (6 * k) + " dB" : simple ? ko (u8"깎는 양") : juce::String ("GR"), box,
+                    juce::Justification::centredLeft, false);
         if (k > 0)
             grScaleArea[k - 1] = box;
     }
+}
+
+// "지금 최대 -6.0 dB · 10.4 kHz", the largest thing in the window besides the knobs' values.
+float SpectrumView::drawNow (juce::Graphics& g)
+{
+    const auto& p = pal();
+    struct Part { juce::String text; juce::Font font; juce::Colour colour; };
+    std::vector<Part> parts;
+    if (bypassRaw->load() >= 0.5f)
+        parts.push_back ({ ko (u8"Bypass 켜짐 — 원음이 그대로 나갑니다"), pxFont (17.0f, true), p.accentText });
+    else if (const auto cut = now(); cut.db < 0.1f)
+        parts.push_back ({ ko (u8"지금은 깎는 소리 없음"), pxFont (17.0f), p.textDim });
+    else
+    {
+        parts.push_back ({ ko (u8"지금 최대"), pxFont (17.0f), p.textDim });
+        parts.push_back ({ "-" + juce::String (cut.db, 1) + " dB", pxFont (24.0f, true), p.reductionText });
+        parts.push_back ({ ko (u8"· ") + formatHz (cut.hz), pxFont (20.0f, true), p.reductionText });
+    }
+    nowText.clear();
+    float x = plot.getX();
+    const float baseline = (float) headerHeight() - 13.0f;
+    for (auto& part : parts)
+    {
+        nowText << (nowText.isEmpty() ? "" : " ") << part.text;
+        const float w = (float) textWidth (part.font, part.text);
+        g.setFont (part.font);
+        g.setColour (part.colour);
+        g.drawText (part.text, juce::Rectangle<float> (x, baseline - part.font.getAscent(), w, part.font.getHeight()),
+                    juce::Justification::topLeft, false);
+        x += w + 8.0f;
+    }
+    return x;
 }
 
 // The line above the plot: at the right the largest cut since the last reset (click it to reset), between it and the curve
@@ -577,11 +668,16 @@ void SpectrumView::drawAxes (juce::Graphics& g)
 void SpectrumView::drawHeader (juce::Graphics& g)
 {
     const auto& p = pal();
-    float right = plot.getRight();
+    float left = (float) sensButton.getRight() + 14.0f, right = plot.getRight();
 
     grLabelText.clear();
     grLabelArea = {};
-    if (grPeakDb >= 0.1f)
+    if (simple)
+    {
+        left = drawNow (g) + 20.0f;
+        right -= (float) headerRoom;
+    }
+    else if (grPeakDb >= 0.1f)
     {
         const auto font = pxFont (17.0f, true);
         grLabelText = "Max -" + juce::String (grPeakDb, 1) + " dB @ " + formatHz (grPeakHz);
@@ -610,15 +706,15 @@ void SpectrumView::drawHeader (juce::Graphics& g)
                                      texts.add (ko (u8"사이드체인 신호 없음")); break;
         case ScStatus::Off:          break;
     }
-    const auto font = pxFont (kTextPx);
-    const float left = (float) sensButton.getRight() + 14.0f;
+    const auto font = pxFont (simple ? 15.0f : kTextPx, simple && col == p.meterClip);
     for (auto& t : texts)
     {
         if ((float) textWidth (font, t) <= right - left)
         {
             g.setFont (font);
             g.setColour (col);
-            g.drawText (t, juce::Rectangle<float> (left, 4.0f, right - left, 25.0f), juce::Justification::centred, false);
+            g.drawText (t, juce::Rectangle<float> (left, simple ? 9.0f : 4.0f, right - left, 25.0f),
+                        simple ? juce::Justification::centredRight : juce::Justification::centred, false);
             break;
         }
     }
@@ -648,7 +744,7 @@ void SpectrumView::paint (juce::Graphics& g)
             const float x = xForFreq (f);
             const float y = juce::jmin (plot.getBottom(), yForDb (spec[(size_t) i] + tiltDb (f)));
             if (! started) { sp.startNewSubPath (x, plot.getBottom()); sp.lineTo (x, y); top.startNewSubPath (x, y); started = true; }
-            else           { sp.lineTo (x, y); top.lineTo (x, y); }
+            else           { sp.lineTo (x, y); if (f <= kFMax) top.lineTo (x, y); }
         }
         if (started)
         {
@@ -694,7 +790,7 @@ void SpectrumView::paint (juce::Graphics& g)
                 g.strokePath (outline, juce::PathStrokeType (2.0f));
             }
 
-            if (grPeakDb >= 0.1f)
+            if (grPeakDb >= 0.1f && ! simple)
             {
                 juce::Path hp;
                 bool hs = false;
@@ -726,6 +822,8 @@ void SpectrumView::paint (juce::Graphics& g)
     }
 
     // threshold line, its number on a plate of the background's colour
+    threshLabelArea = {};
+    if (thresholdShown())
     {
         const float y = yForDb (plain (threshP));
         const bool hot = hoverThresh || drag == Drag::Thresh;
@@ -744,7 +842,8 @@ void SpectrumView::paint (juce::Graphics& g)
 
     // curves: the one not being edited faintly behind, the edited one with its nodes on top
     const Curve other = curve == Curve::Amount ? Curve::Sens : Curve::Amount;
-    drawCurve (g, other, false);
+    if (! simple)
+        drawCurve (g, other, false);
     drawCurve (g, curve, true);
 
     // axis of the edited curve, at the left edge of the plot

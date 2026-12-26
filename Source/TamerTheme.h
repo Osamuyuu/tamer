@@ -6,6 +6,7 @@ namespace tamer
 {
 
 enum class ThemeId { Dark = 0, Sakura = 1 };
+enum class ViewId { Simple = 0, Full = 1 };   // the controls one needs, large, or all of them
 
 /** Every colour the editor draws with; one instance per theme. */
 struct Palette
@@ -25,6 +26,7 @@ struct Palette
     juce::Colour knobTrack, knobTop, knobBottom, knobRim, knobPointer, knobShadow;
     juce::Colour sliderThumb, sliderThumbRim;
     juce::Colour buttonOn, buttonOnText, bypassOn, bypassOnText;
+    juce::Colour listenOn, listenOnText;   // Simple view: "LISTEN: ..." while one hears something else than the result
     juce::Colour popupBg, popupHighlight, popupHighlightText, editorBg;
     juce::Colour thresh, threshText;
     juce::Colour reduction, reductionText;
@@ -47,7 +49,7 @@ const char* themeName (ThemeId) noexcept;
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
-/** What is remembered about the window per computer, not per project: the theme and the UI scale. Shared by all open
+/** What is remembered about the window per computer, not per project: theme, UI scale and view. Shared by all open
     editors through juce::SharedResourcePointer: the first editor to open loads it, a change goes to every open editor and is
     saved (Windows: %APPDATA%\Tamer\Tamer.settings, macOS: ~/Library/Application Support/Tamer/Tamer.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
@@ -58,9 +60,12 @@ public:
     void setTheme (ThemeId);
     void setScale (float);             // 0.75 .. 2.0
     float getScale() const noexcept { return scale; }
+    void setView (ViewId);
+    ViewId getView() const noexcept { return view; }
 
     static ThemeId loadSaved();        // Sakura unless Dark was picked
     static float loadSavedScale();     // 1.0 unless another scale was picked
+    static ViewId loadSavedView();     // Simple unless Full was picked
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
@@ -68,6 +73,7 @@ private:
     static void save (const juce::String& key, const juce::var& value);
 
     float scale = 1.0f;
+    ViewId view = ViewId::Simple;
 
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)
 };
