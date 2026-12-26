@@ -458,6 +458,78 @@ inline void typeInto (Label& box, const String& text, bool withReturn)
 }
 
 //----------------------------------------------------------------------------------------------------------------------
+/** The measuring itself: a small window full of faults, every one of which has to be found. */
+inline void theMeasuring (Report& r)
+{
+    r.line ("the measuring:");
+    struct Faulty : Component
+    {
+        Faulty()
+        {
+            setLookAndFeel (&look);
+            narrow.setText ("Sensitivity", dontSendNotification);
+            narrow.setFont (tamer::pxFont (16.0f));
+            narrow.setBounds (10, 200, 40, 24);
+            addAndMakeVisible (narrow);
+            setSize (400, 240);
+            setVisible (true);
+        }
+        ~Faulty() override { setLookAndFeel (nullptr); }
+        void paint (Graphics& g) override
+        {
+            g.fillAll (Colours::white);
+            auto text = [&g] (const String& t, float px, int x, int y, Colour c = Colours::black, float narrower = 1.0f)
+            {
+                g.setFont (tamer::pxFont (px).withHorizontalScale (narrower));
+                g.setColour (c);
+                g.drawText (t, x, y, 300, 30, Justification::topLeft, false);
+            };
+            text ("small", 10.0f, 10, 10);
+            text ("pale", 16.0f, 10, 40, Colour (0xff959595));       // 2.97 : 1 on white
+            text ("half", 16.0f, 10, 70, Colours::black.withAlpha (0.5f));   // the same as 7f7f7f: 4.0 : 1
+            text ("below", 16.0f, 10, 100);
+            text ("above", 16.0f, 20, 104);
+            text ("squeezed", 16.0f, 200, 10, Colours::black, 0.8f);
+            text ("over the edge", 16.0f, 340, 40);
+            g.setColour (Colour (0xff202020));
+            g.fillRect (200.0f, 150.0f, 150.0f, 2.0f);
+            g.fillRect (200, 60, 100, 30);
+            text ("on black", 16.0f, 204, 64);
+        }
+        tamer::TamerLookAndFeel look;
+        Label narrow;
+    } faulty;
+
+    for (const float scale : { 1.0f, 2.0f })
+    {
+        struct Outer : Component {} window;
+        window.setVisible (true);
+        window.addAndMakeVisible (faulty);
+        faulty.setTransform (AffineTransform::scale (scale));
+        window.setSize (roundToInt (400.0f * scale), roundToInt (240.0f * scale));
+        const auto look = lookAt (window, scale);
+        Lowest lowest;
+        const auto bad = shortcomings (window, look, false, lowest).joinIntoString ("\n") + "\n";
+        auto of = [&] (const String& text) { for (auto& t : look.texts) if (t.text == text) return t; return DrawnText(); };
+        const String at = " at " + String (roundToInt (100.0f * scale)) + " %";
+        r.expect ("measuring: size of the letters (" + String (of ("small").px, 2) + " px, 10 is right)" + at, std::abs (of ("small").px - 10.0f) < 0.05f && bad.contains ("\"small\" has 10.0 px, needs 13"));
+        r.expect ("measuring: contrast (" + String (of ("pale").contrast, 2) + ", 2.97 is right; half transparent " + String (of ("half").contrast, 2) + ", 4.0 is right; "
+                      + String (of ("on black").contrast, 2) + " on nearly black)" + at,
+                  std::abs (of ("pale").contrast - 2.97f) < 0.05f && std::abs (of ("half").contrast - 4.0f) < 0.1f && of ("on black").contrast < 1.5f);
+        r.expect ("measuring: two texts over each other are found" + at, bad.contains ("\"below\" and \"above\" are drawn over each other"));
+        r.expect ("measuring: a squeezed text is found" + at, bad.contains ("\"squeezed\" is squeezed"));
+        r.expect ("measuring: a text over the edge is found" + at, bad.contains (" is cut off at an edge"));
+        r.expect ("measuring: a label that is too narrow is found" + at, bad.contains ("label \"Sensitivity\": "));
+        r.expect ("measuring: nothing else is complained about (" + String (StringArray::fromLines (bad.trim()).size()) + " faults)" + at,
+                  ! bad.contains ("\"squeezed\" and") && ! bad.contains ("\"pale\" and"));
+        const auto l = lineAt (look, Colour (0xff202020), roundToInt (270.0f * scale), roundToInt (145.0f * scale), roundToInt (158.0f * scale));
+        r.expect ("measuring: a line of 2 px (" + String (l.thickness, 2) + " px, contrast " + String (l.contrast, 1) + ", 16.3 is right)" + at,
+                  std::abs (l.thickness - 2.0f) < 0.1f && std::abs (l.contrast - 16.3f) < 0.3f);
+        window.removeChildComponent (&faulty);
+    }
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 inline void theSwitch (Report& r, Rig& rig)
 {
     r.line ("the switch Simple | Full:");
@@ -1119,6 +1191,7 @@ inline int run (TamerAudioProcessor& proc, const AudioBuffer<float>& audio, int 
     Rig rig { proc, audio, block };
     proc.presets.load (0);
     pump (20);
+    theMeasuring (r);
     theSwitch (r, rig);
     switchingInTheMiddle (r, rig);
     controlsOfSimple (r, rig);

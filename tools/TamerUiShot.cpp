@@ -225,6 +225,31 @@ static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& a
             p->setValueNotifyingHost (p->getDefaultValue());
         }
     }
+
+    // Band Listen: the band around 6 kHz, held with the mouse
+    {
+        look->setTheme (ThemeId::Sakura);
+        look->setScale (2.0f);
+        look->setView (ViewId::Full);
+        viewtests::Window w (proc, 2240, 1360);
+        viewtests::Rig rig { proc, audio, 512 };
+        auto& g = *w.spectrum;
+        const ModifierKeys alt (ModifierKeys::altModifier | ModifierKeys::leftButtonModifier);
+        const Point<float> p (g.testXForFreq (6000.0f), g.testPlot().getCentreY());
+        for (int i = 0; i < 20; ++i)
+        {
+            if (i == 10)
+                g.mouseDown (viewtests::mouseAt (g, p, p, 1, false, alt));
+            rig.play (0.1);
+            w.tick();
+        }
+        w.hintOver (&g);
+        w.tamed->testHintFor (&g);
+        w.tick();
+        savePng (*w.editor, File (prefix + "_listen_200.png"));
+        w.tamed->testHintFor (nullptr);
+        g.mouseUp (viewtests::mouseAt (g, p, p, 1, false));
+    }
     look->setTheme (ThemeId::Sakura);
     look->setScale (1.0f);
     look->setView (ViewId::Simple);
