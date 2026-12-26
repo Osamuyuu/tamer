@@ -1,14 +1,32 @@
 # Tamer — dynamic resonance suppressor (VST3 / AU)
 
-![Tamer](docs/screenshot.png)
-![Tamer, Dark theme](docs/screenshot_dark.png)
+귀에 거슬리게 튀는 소리(치찰음, 울림)를 찾아, 튀는 순간에 그 주파수만 깎는 플러그인입니다.
 
-**Tamer** finds resonances that stick out of the spectrum *at that moment* (harshness, ringing, sibilance)
-and turns down only those, only while they stick out. It was tuned on close-miked voice recordings,
-so by default it leaves the voice's fundamental and first formant alone.
+![Tamer, Simple 화면](docs/screenshot_simple.png)
 
-- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
-- Version 1.4.1 · built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz, 8192 at 176.4/192 kHz), host-compensated
+## 한눈에 보기
+
+| 컨트롤 | 하는 일 | 언제 만지나 |
+|---|---|---|
+| **Depth** | 튀는 소리를 최대 몇 dB까지 깎을지 | 아직 거슬리면 올리고, 소리가 답답해지면 내립니다 |
+| **Sensitivity** | 얼마나 작게 튀는 소리까지 잡을지 | 놓치는 소리가 있으면 올리고, 멀쩡한 소리까지 깎이면 내립니다 |
+| **Mix** | 원음과 깎은 소리를 섞는 비율 | 원음을 조금 남기고 싶을 때만. 보통은 100 % 그대로 둡니다 |
+| **Output** | 나가는 소리의 크기 | 깎은 뒤에 크기를 직접 맞출 때 |
+| **Auto Gain** | 깎여서 줄어든 만큼 자동으로 올리기 | 원음과 비교할 때 켜 두면 크기 차이에 속지 않습니다 |
+| **Delta** | 깎아 낸 소리만 듣기 | 무엇이 깎이는지 확인할 때. 들어 본 뒤에는 끕니다 |
+| **Bypass** | 처리하지 않은 원음 듣기 | 전후를 비교할 때 |
+| **그래프의 선과 점** | 주파수마다 얼마나 깎을지 | 어떤 대역만 더 깎거나 그대로 두고 싶을 때 점을 끌어 옮깁니다 |
+
+## 이렇게 쓰세요
+
+1. 트랙에 걸고 재생합니다. 그래프 위 큰 글자(`지금 최대 -6.0 dB · 10.4 kHz`)가 지금 가장 많이 깎는 양과 그 주파수입니다.
+2. **Delta**를 켜고 깎아 낸 소리만 들어 봅니다. 치찰음과 울림만 들리면 잘 잡은 것입니다. 말소리까지 들리면
+   **Sensitivity**를 내리고, 거슬리는 소리가 남아 있으면 올립니다. 다 들었으면 Delta를 끕니다.
+3. **Depth**로 깎는 양을 정하고, **Bypass**를 켰다 껐다 하면서 원음과 비교합니다.
+
+컨트롤에 마우스를 올리면 창 맨 아래 줄에 설명이 나옵니다. Dark 테마와 화면 배율(75~200 %)은 오른쪽 위 톱니바퀴에 있습니다.
+
+![Tamer, Simple 화면, Dark 테마](docs/screenshot_simple_dark.png)
 
 ## 다운로드 / Download
 
@@ -27,6 +45,21 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 **Windows** — [Releases](../../releases)에서 `Tamer-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
 (`C:\Program Files\Common Files\VST3`).
 
+## Full view
+
+오른쪽 위 `Simple | Full`로 바꿉니다. 보이는 것만 달라지고 소리와 설정은 그대로입니다. 마지막에 고른 쪽을 이 컴퓨터가 기억합니다.
+Simple에서 안 보이는 설정이 기본값과 다르면 버튼이 `Full (3)`처럼 바뀌고, 마우스를 올리면 어떤 설정인지 아래 줄에 나옵니다.
+
+![Tamer, Full view](docs/screenshot.png)
+![Tamer, Full view, Dark theme](docs/screenshot_dark.png)
+
+**Tamer** finds resonances that stick out of the spectrum *at that moment* (harshness, ringing, sibilance)
+and turns down only those, only while they stick out. It was tuned on close-miked voice recordings,
+so by default it leaves the voice's fundamental and first formant alone.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
+- Version 1.5.0 · built with [JUCE](https://juce.com) 9 · latency 2048 samples at 44.1/48 kHz (4096 at 88.2/96 kHz, 8192 at 176.4/192 kHz), host-compensated
+
 ## 기능 / Features
 
 | | |
@@ -43,12 +76,15 @@ blocked attempt (right-click → Open no longer works since macOS 15).
 | Sidechain | external detection input (mono or stereo): the sidechain decides where to cut, the cuts apply to the track; Listen monitors the sidechain |
 | Delta / Bypass | listen to what is removed / latency-compensated bypass |
 | Band Listen | hold Alt (Option on a Mac) and press in the graph: only the band under the mouse is heard while the button is down (drag = frequency, wheel = width); with Delta on, only what is removed in that band. A monitor state, not a parameter |
-| GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` next to the GR scale shows the largest one; click the number to reset |
+| GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` above the graph shows the largest one; click the number to reset (Full; Simple shows the largest cut of the last second instead) |
 | Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
 | Process | which channel of a stereo track is cut: Both (default), or only Left / Right (L/R mode) or only Mid / Side (Mid/Side mode); the other channel passes uncut (Output and Auto Gain still apply to both) |
 | Band-limited sources | where a file ends at a steep edge below about 19 kHz (MP3 / AAC at 16–18 kHz, 22–32 kHz sample rates) the half octave under the edge is cut by the full Depth all the time; move the High Cut node of the Amount curve half an octave below the edge |
 | A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`); A/B and presets leave Bypass, Delta, Auto Gain and the sidechain switches as they are |
-| Themes | Sakura (white & pink, the default) or Dark from the gear button; applies to every open Tamer window and is remembered per computer, not per project |
+| Simple / Full | the switch left of the gear button: only what one needs, large and with a few words on each control (the default), or every control. `Full (3)`: three settings that only Full shows differ from their defaults and have an effect now |
+| Themes, UI scale | Sakura (white & pink, the default) or Dark, and 75 / 100 / 125 / 150 / 200 %, from the gear button |
+| Hints | the line at the bottom of the window says what the mouse is over (Korean) |
+| Remembered | view, theme and UI scale are kept per computer, not per project, and apply to every open Tamer window at once |
 
 ![Band Listen at 6 kHz, with the GR peak hold line and the largest cut](docs/screenshot_listen.png)
 
@@ -74,9 +110,26 @@ CI builds the plug-in on macOS and Windows and checks that the real VST3 and AU,
 output the same audio as the reference model (`tests/ci_parity.py`, synthetic signals, 44.1 to 192 kHz),
 that the same offline render twice gives the same file, that bad input samples (NaN / Inf) leave nothing
 behind, and that a state saved by 1.3.2 still loads; `tools/TamerUiShot.cpp` drives the real editor
-(undo, A/B, presets, Band Listen, menus, keyboard, window sizes); plus `auval` on macOS. On Windows also
+(undo, A/B, presets, Band Listen, menus, keyboard, window sizes, both views, size and contrast of every text);
+plus `auval` on macOS. On Windows also
 `tests/win_starve.py` (starting and removing the plug-in on a CPU that is kept busy) and `tests/check_install_bat.py`
 (the installer scripts, on copies that install into a temp folder).
+
+## Changes in 1.5.0
+
+The sound, the parameters and what a project saves are those of 1.4.1.
+
+- **Simple view**, the one the window opens in the first time: Depth, Sensitivity, Mix, Output, Auto Gain, Delta, Bypass and
+  the graph, large and with a few plain words. The switch `Simple | Full` changes nothing but the view; Full is the window as it was.
+- Simple does not keep quiet about the rest: `Full (3)` counts the settings that only Full shows, and while Delta or the
+  sidechain is what one hears, a lit `LISTEN` sign says so and ends it with a click.
+- In Simple the largest cut of the last second stands in large type above the graph.
+- **Everything is larger and has more contrast**, in both views and both themes: letters of at least 14 px (the smallest were
+  8 px), with at least 4.5 : 1 against what is behind them (4 : 1 where something is switched off), curves of 2 px. Numbers no
+  longer stand under curves or handles.
+- UI scale 75 to 200 % from the gear button.
+- A hint line at the bottom of the window takes the place of the tooltips.
+- `tools/ViewTests.h` measures sizes, contrast and overlaps in the drawn window, at every UI scale and seven window sizes.
 
 ## Changes in 1.4.1
 
