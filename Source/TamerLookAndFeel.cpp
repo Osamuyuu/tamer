@@ -59,14 +59,15 @@ void TamerLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wi
     const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (3.0f);
     const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
     const float cx = bounds.getCentreX(), cy = bounds.getCentreY();
-    const float arcR = radius - 3.0f;
+    const float arcW = juce::jmax (4.0f, radius * 0.11f);   // a larger knob gets a wider arc and pointer
+    const float arcR = radius - 1.0f - arcW * 0.5f;
     const float angle = startAngle + pos * (endAngle - startAngle);
     const bool bipolar = slider.getProperties()["bipolar"];
 
     juce::Path track;
     track.addCentredArc (cx, cy, arcR, arcR, 0.0f, startAngle, endAngle, true);
     g.setColour (p.knobTrack);
-    g.strokePath (track, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath (track, juce::PathStrokeType (arcW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
     if (std::abs (angle - from) > 0.001f)
@@ -74,10 +75,10 @@ void TamerLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wi
         juce::Path value;
         value.addCentredArc (cx, cy, arcR, arcR, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
         g.setColour (slider.isEnabled() ? p.accent : p.textDim);
-        g.strokePath (value, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (value, juce::PathStrokeType (arcW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    const float bodyR = radius - 9.0f;
+    const float bodyR = radius - 5.0f - arcW;
     if (bodyR > 2.0f)
     {
         if (! p.knobShadow.isTransparent())
@@ -91,7 +92,7 @@ void TamerLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wi
         g.drawEllipse (cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.0f);
 
         juce::Path pointer;
-        const float pw = 2.5f;
+        const float pw = juce::jmax (3.0f, bodyR * 0.11f);
         pointer.addRoundedRectangle (-pw * 0.5f, -bodyR + 3.0f, pw, bodyR * 0.45f, 1.0f);
         g.setColour (p.knobPointer);
         g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (cx, cy));
@@ -104,15 +105,15 @@ void TamerLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int wi
     const auto& p = pal();
     const float cy = (float) y + (float) height * 0.5f;
     g.setColour (p.knobTrack);
-    g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) width, 4.0f, 2.0f);
+    g.fillRoundedRectangle ((float) x, cy - 2.5f, (float) width, 5.0f, 2.5f);
     g.setColour (p.accent);
-    g.fillRoundedRectangle ((float) x, cy - 2.0f, sliderPos - (float) x, 4.0f, 2.0f);
+    g.fillRoundedRectangle ((float) x, cy - 2.5f, sliderPos - (float) x, 5.0f, 2.5f);
     g.setColour (p.sliderThumb);
     g.fillEllipse (sliderPos - 6.0f, cy - 6.0f, 12.0f, 12.0f);
     if (! p.sliderThumbRim.isTransparent())
     {
         g.setColour (p.sliderThumbRim);
-        g.drawEllipse (sliderPos - 6.0f, cy - 6.0f, 12.0f, 12.0f, 1.2f);
+        g.drawEllipse (sliderPos - 6.0f, cy - 6.0f, 12.0f, 12.0f, 1.6f);
     }
 }
 
@@ -133,16 +134,54 @@ void TamerLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
         if (down)       c = c.brighter (0.15f);
         else if (over)  c = c.brighter (0.07f);
     }
+    // halves of a two-part button: the edge they share is straight
+    const bool l = ! b.isConnectedOnLeft(), rr = ! b.isConnectedOnRight();
+    juce::Path shape;
+    shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 4.0f, 4.0f, l, rr, l, rr);
     g.setColour (c);
-    g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (p.line);
-    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+    g.fillPath (shape);
+    g.setColour (b.getToggleState() && p.light ? p.accent : p.line);
+    g.strokePath (shape, juce::PathStrokeType (1.0f));
 }
 
-juce::Font TamerLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return uiFont (juce::jmin (14.0f, (float) h * 0.55f)); }
-juce::Font TamerLookAndFeel::getComboBoxFont (juce::ComboBox&) { return uiFont (14.0f); }
-juce::Font TamerLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight()); }
-juce::Font TamerLookAndFeel::getPopupMenuFont() { return uiFont (15.0f); }
+// Like JUCE's, but the text is never squeezed, and on a button that is switched off it keeps a readable contrast.
+void TamerLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
+{
+    g.setFont (getTextButtonFont (b, b.getHeight()));
+    g.setColour (! b.isEnabled() ? pal().textOff
+                                 : b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId));
+    g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
+}
+
+void TamerLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& l)
+{
+    g.fillAll (l.findColour (juce::Label::backgroundColourId));
+    if (! l.isBeingEdited())
+    {
+        g.setFont (getLabelFont (l));
+        g.setColour (l.isEnabled() ? l.findColour (juce::Label::textColourId) : pal().textOff);
+        g.drawText (l.getText(), getLabelBorderSize (l).subtractedFrom (l.getLocalBounds()), l.getJustificationType(), true);
+    }
+    if (l.isEnabled() || ! l.isBeingEdited())
+        g.setColour (l.findColour (juce::Label::outlineColourId));
+    g.drawRect (l.getLocalBounds());
+}
+
+// An entry that is only there to be read (the version) is quieter than the others, not half invisible.
+void TamerLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive,
+                                          bool isHighlighted, bool isTicked, bool hasSubMenu, const juce::String& text,
+                                          const juce::String& shortcutKeyText, const juce::Drawable* icon,
+                                          const juce::Colour* textColour)
+{
+    const auto dim = pal().textDim;
+    LookAndFeel_V4::drawPopupMenuItem (g, area, isSeparator, true, isHighlighted && isActive, isTicked, hasSubMenu, text,
+                                       shortcutKeyText, icon, isActive ? textColour : &dim);
+}
+
+juce::Font TamerLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return pxFont (14.0f); }
+juce::Font TamerLookAndFeel::getComboBoxFont (juce::ComboBox&) { return pxFont (14.0f); }
+juce::Font TamerLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
+juce::Font TamerLookAndFeel::getPopupMenuFont() { return pxFont (14.0f); }
 
 void TamerLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
 {

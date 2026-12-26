@@ -23,11 +23,14 @@ namespace
         o.folderName = "Tamer";
         o.osxLibrarySubFolder = "Application Support";
         o.storageFormat = juce::PropertiesFile::storeAsXML;
-        o.millisecondsBeforeSaving = -1;   // saved explicitly in setTheme()
+        o.millisecondsBeforeSaving = -1;   // saved explicitly in ThemeManager::save()
         return o;
     }
 
     juce::Colour c (juce::uint32 argb) { return juce::Colour (argb); }
+
+    // Both palettes: text has a contrast of at least 4.5 : 1 against what it stands on (text on a control that is switched
+    // off 3 : 1), and so have lines and shapes that tell something (3 : 1). The window test measures it.
 
     // The original Tamer look; the alternative to Sakura since 1.3.1.
     Palette makeDark()
@@ -37,9 +40,11 @@ namespace
         p.bg = c (0xff0a0c12);
         p.bar = c (0xff10131b);
         p.field = c (0xff10131b);
-        p.line = c (0xff1f2430);
-        p.text = c (0xffc9ced8);
-        p.textDim = c (0xff6b7280);
+        p.line = c (0xff343b4a);
+        p.grid = c (0xff232937);
+        p.text = c (0xffe2e6ee);
+        p.textDim = c (0xffa0a8b6);
+        p.textOff = c (0xff747c8b);
         p.title = c (0xfff2a93b);
         p.accent = c (0xfff2a93b);
         p.accentText = c (0xfff2a93b);
@@ -53,7 +58,8 @@ namespace
         p.sliderThumbRim = juce::Colours::transparentBlack;
         p.buttonOn = c (0xff2f6f4a);
         p.buttonOnText = juce::Colours::white;
-        p.bypassOn = c (0xff8a3b3b);
+        p.bypassOn = c (0xffa83c3c);
+        p.bypassOnText = juce::Colours::white;
         p.popupBg = c (0xff151924);
         p.popupHighlight = c (0xff2a3040);
         p.popupHighlightText = juce::Colours::white;
@@ -61,19 +67,21 @@ namespace
         p.thresh = c (0xfff5c518);
         p.threshText = c (0xfff5c518);
         p.reduction = c (0xff7bd88f);
-        p.reductionText = c (0xff7bd88f).withAlpha (0.7f);
+        p.reductionText = c (0xff7bd88f);
         p.curve = c (0xffe6e6e6);
         p.sensCurve = c (0xff6cc6ff);
         p.spectrumTop = c (0xff474d5c).withAlpha (0.85f);
         p.spectrumBottom = c (0xff474d5c).withAlpha (0.25f);
+        p.spectrumLine = c (0xff7d8598);
         p.nodeRing = juce::Colours::white;
         p.nodeOutline = juce::Colours::transparentBlack;
-        p.readoutBg = c (0xe0151924);
-        p.readoutLine = juce::Colours::transparentBlack;
+        p.readoutBg = c (0xf0151924);
+        p.readoutLine = c (0xff343b4a);
         p.meterWell = c (0xff10131b);
         p.meterLow = c (0xff3fbf5f);
         p.meterHigh = c (0xffe0483e);
-        p.meterClip = c (0xffe0483e);
+        p.meterClip = c (0xffff7468);
+        p.meterClipText = c (0xff0a0c12);
         p.overlayVeil = juce::Colours::black.withAlpha (0.55f);
         p.overlayBox = c (0xff151924);
         const juce::uint32 n[] = { 0xff7ed957, 0xff5ec8e5, 0xffe58ce5, 0xff7aa8f0, 0xfff08a7a, 0xfff0d27a };
@@ -91,46 +99,51 @@ namespace
         p.bg = c (0xfffffafc);
         p.bar = c (0xfffbe4ec);
         p.field = c (0xffffffff);
-        p.line = c (0xffefd0dc);
-        p.text = c (0xff5a3947);
-        p.textDim = c (0xff9a7282);
-        p.title = c (0xffd65a86);
-        p.accent = c (0xffec85a6);
-        p.accentText = c (0xffc54a78);
-        p.knobTrack = c (0xfff6dde6);
+        p.line = c (0xffe3b9c9);
+        p.grid = c (0xfff0d6e0);
+        p.text = c (0xff4a2633);
+        p.textDim = c (0xff7a5264);
+        p.textOff = c (0xff9a7282);
+        p.title = c (0xffb23360);
+        p.accent = c (0xffd94f80);
+        p.accentText = c (0xffb03462);
+        p.knobTrack = c (0xfff8e4eb);
         p.knobTop = c (0xffffffff);
         p.knobBottom = c (0xfff9e6ed);
         p.knobRim = c (0xffebc6d4);
-        p.knobPointer = c (0xffc54a78);
+        p.knobPointer = c (0xffb03462);
         p.knobShadow = c (0x2a8c4766);
         p.sliderThumb = juce::Colours::white;
-        p.sliderThumbRim = c (0xffe09ab4);
-        p.buttonOn = c (0xfff8c6d6);
-        p.buttonOnText = c (0xff6a2843);
+        p.sliderThumbRim = c (0xffc4507c);
+        p.buttonOn = c (0xfff6b5ca);
+        p.buttonOnText = c (0xff4a2633);
         p.bypassOn = c (0xffef8396);   // clearly deeper than the other "on" buttons: bypass must not go unnoticed
+        p.bypassOnText = c (0xff4a1428);
         p.popupBg = c (0xfffff7fa);
         p.popupHighlight = c (0xfff9d6e2);
         p.popupHighlightText = c (0xff4a2633);
         p.editorBg = c (0xffffffff);
-        p.thresh = c (0xffe2a71e);
-        p.threshText = c (0xffa7720b);
-        p.reduction = c (0xff5aaee6);       // sky blue
-        p.reductionText = c (0xff2476b3);   // deeper sky blue for the small GR labels
-        p.curve = c (0xff8c4766);
-        p.sensCurve = c (0xff7a5cc8);       // violet: stays clear of the sky-blue reduction
-        p.spectrumTop = c (0xb8f29cb7);
-        p.spectrumBottom = c (0x4cf9c8d7);
-        p.nodeRing = c (0xff8c4766);
+        p.thresh = c (0xff966800);
+        p.threshText = c (0xff7a5400);
+        p.reduction = c (0xff1c78bd);       // sky blue
+        p.reductionText = c (0xff155d94);   // deeper sky blue for the GR numbers
+        p.curve = c (0xff7d3a58);
+        p.sensCurve = c (0xff5f40b2);       // violet: stays clear of the sky-blue reduction
+        p.spectrumTop = c (0x99f29cb7);
+        p.spectrumBottom = c (0x47f9c8d7);
+        p.spectrumLine = c (0xffc96a8d);
+        p.nodeRing = c (0xff7d3a58);
         p.nodeOutline = juce::Colours::white;
         p.readoutBg = c (0xf5ffffff);
-        p.readoutLine = c (0xffefd0dc);
+        p.readoutLine = c (0xffe3b9c9);
         p.meterWell = c (0xfff8e7ee);
-        p.meterLow = c (0xfff6b6c9);
-        p.meterHigh = c (0xffd9466f);
-        p.meterClip = c (0xffd23a5f);
+        p.meterLow = c (0xffd6547f);
+        p.meterHigh = c (0xffb0204c);
+        p.meterClip = c (0xffc01f48);
+        p.meterClipText = juce::Colours::white;
         p.overlayVeil = c (0x4d3d2530);
         p.overlayBox = c (0xffffffff);
-        const juce::uint32 n[] = { 0xff56b25e, 0xff38a2cf, 0xffcc62c0, 0xff6b86dc, 0xffea7161, 0xffdb9f17 };
+        const juce::uint32 n[] = { 0xff2f8a3c, 0xff1a7ba6, 0xffad3fa0, 0xff4863c0, 0xffc8472f, 0xff8f6600 };
         for (int i = 0; i < 6; ++i)
             p.nodes[i] = c (n[i]);
         return p;
@@ -181,19 +194,40 @@ ThemeId ThemeManager::loadSaved()
     return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
 }
 
+float ThemeManager::loadSavedScale()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return 1.0f;
+    juce::PropertiesFile props (file, settingsOptions());
+    const float v = props.getValue ("scale", "1").getFloatValue();
+    return v >= 0.75f && v <= 2.0f ? v : 1.0f;   // anything else is no scale this window has
+}
+
 ThemeManager::ThemeManager()
 {
     gTheme = (int) loadSaved();
+    scale = loadSavedScale();
+}
+
+void ThemeManager::save (const juce::String& key, const juce::var& value)
+{
+    juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+    props.setValue (key, value);
+    props.saveIfNeeded();
 }
 
 void ThemeManager::setTheme (ThemeId id)
 {
     gTheme = (int) id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("theme", themeName (id));
-        props.saveIfNeeded();
-    }
+    save ("theme", themeName (id));
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::setScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    save ("scale", scale);
     sendSynchronousChangeMessage();
 }
 

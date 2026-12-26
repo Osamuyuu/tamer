@@ -22,8 +22,7 @@ namespace tamer
     The curve being edited is picked with the two buttons above the plot; its nodes can be dragged,
     double-click adds / removes, wheel = width, right-click = type / delete.
     Alt (Option on a Mac) + press and hold anywhere in the plot = Band Listen (drag = frequency, wheel = width). */
-class SpectrumView : public juce::Component,
-                     public juce::TooltipClient
+class SpectrumView : public juce::Component
 {
 public:
     enum class Curve { Amount = 0, Sens = 1 };
@@ -44,8 +43,10 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
-    /** Tooltip over the "Max ..." label (what a click on it does); nothing elsewhere in the plot. */
-    juce::String getTooltip() override;
+    /** What the hint bar says about the place the mouse is at. */
+    juce::String getHint() const;
+    static constexpr int kHeaderHeight = 34;   // curve buttons, sidechain state, largest cut
+    static constexpr int kAxisHeight = 24;     // frequencies under the plot
 
     /** Called from the editor timer. */
     void tick();
@@ -79,6 +80,9 @@ public:
     float testGrPeakHz() const { return grPeakHz; }
     juce::Rectangle<float> testGrLabelArea() const { return grLabelArea; }
     juce::Rectangle<float> testGrScaleArea (int i) const { return grScaleArea[i]; }   // 0..2: -6, -12, -18 dB
+    juce::Rectangle<float> testThreshLabelArea() const { return threshLabelArea; }
+    juce::Rectangle<float> testCurveScaleArea (int i) const { return curveScaleArea[i]; }   // top, middle, bottom; empty: left out
+    float testCurveYAt (float x) const { return curveY (curve, x); }
     static float testNodeRadius();
     juce::String testGrLabelText() const { return grLabelText; }
     void testResetGrPeak() { resetGrPeak(); }
@@ -128,6 +132,12 @@ private:
     void resetGrPeak();
     void showNodeMenu (int i, juce::Component* parentForTesting = nullptr);
     void drawCurve (juce::Graphics&, Curve, bool active) const;
+    void drawAxes (juce::Graphics&);
+    void drawHeader (juce::Graphics&);
+    float curveY (Curve, float x) const;
+    bool curveRunsThrough (juce::Rectangle<float> box) const;   // the curve being edited, or one of its nodes
+    void placeCurveScale();
+    void placeThresholdLabel (float width);
 
     TamerAudioProcessor& proc;
     NodeRefs nodes[tamer::kNumNodes];
@@ -145,9 +155,10 @@ private:
     std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {}, redMax {};
     double lastUpdateMs = 0.0, lastFrameMs = 0.0;
     float grPeakDb = 0.0f, grPeakHz = 0.0f;   // largest cut since the last reset, and where
-    juce::Rectangle<float> grLabelArea;         // "Max ..." text: click = reset
+    juce::Rectangle<float> grLabelArea;         // "Max ..." text in the header: click = reset
+    juce::Rectangle<float> threshLabelArea, curveScaleArea[3];   // where these texts are free of the curve and its nodes
     bool pressOnLabel = false;                  // the click sequence under way began on that text
-    juce::Rectangle<float> grScaleArea[3];      // "-6 dB", "-12 dB", "-18 dB"
+    juce::Rectangle<float> grScaleArea[3];      // "-6 dB", "-12 dB", "-18 dB", right of the plot
     juce::String grLabelText, readoutText;
 
     enum class Drag { None, Node, Thresh, Audition };

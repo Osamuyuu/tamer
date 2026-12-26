@@ -7,6 +7,17 @@ using namespace tamer;
 namespace
 {
     juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
+
+    // window size at 100 %
+    constexpr int kMinW = 900, kMinH = 560, kMaxW = 2400, kMaxH = 1500;
+
+    constexpr int kHeaderH = 42, kKnobRowH = 132, kBarH = 36, kHintH = 30;
+    constexpr float kTextPx = 14.0f, kHintPx = 15.0f;   // (text sizes: see pxFont)
+
+    juce::Font titleFont() { return pxFont (17.0f, true); }
+
+    // what the hint bar shows while the mouse is over a component (or over a child that has no hint of its own)
+    void setHint (juce::Component& c, const juce::String& text) { c.getProperties().set ("hint", text); }
 }
 
 //==============================================================================
@@ -25,7 +36,8 @@ Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& param
     slider.onValueChange = [this] { refreshValue(); };
 
     valueLabel.setJustificationType (juce::Justification::centred);
-    valueLabel.setFont (uiFont (12.5f));
+    valueLabel.setFont (pxFont (kTextPx));
+    valueLabel.setBorderSize ({ 1, 2, 1, 2 });
     applyThemeColours();
     valueLabel.setEditable (false, true, false);
     valueLabel.onTextChange = [this] { commitText(); };
@@ -33,7 +45,8 @@ Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& param
 
     nameLabel.setText (title, juce::dontSendNotification);
     nameLabel.setJustificationType (juce::Justification::centred);
-    nameLabel.setFont (uiFont (13.0f));
+    nameLabel.setFont (pxFont (kTextPx));
+    nameLabel.setBorderSize ({ 0, 0, 0, 0 });
     addAndMakeVisible (nameLabel);
 
     refreshValue();
@@ -79,9 +92,9 @@ void Knob::applyThemeColours()
 void Knob::resized()
 {
     auto r = getLocalBounds();
-    valueLabel.setBounds (r.removeFromTop (20).reduced (6, 0));
-    nameLabel.setBounds (r.removeFromBottom (18));
-    slider.setBounds (r.reduced (2));
+    valueLabel.setBounds (r.removeFromTop (24).reduced (4, 0));
+    nameLabel.setBounds (r.removeFromBottom (22));
+    slider.setBounds (r.withTrimmedTop (3));
 }
 
 //==============================================================================
@@ -121,10 +134,12 @@ void MeterView::paint (juce::Graphics& g)
     const auto& p = pal();
     g.fillAll (p.bg);
     const bool stereo = proc.getTotalNumOutputChannels() > 1;
-    auto r = getLocalBounds().toFloat().reduced (4.0f, 6.0f);
-
-    auto header = r.removeFromTop (34.0f);
-    g.setFont (uiFont (10.5f));
+    // the bars are as high as the plot beside them; above them the peak and which side of the plug-in it is
+    auto r = getLocalBounds().toFloat().reduced (2.0f, 0.0f);
+    auto header = r.removeFromTop ((float) SpectrumView::kHeaderHeight + 4.0f);
+    r.removeFromBottom ((float) SpectrumView::kAxisHeight);
+    const float rowH = header.getHeight() * 0.5f;
+    g.setFont (pxFont (kTextPx));
     auto mapY = [&r] (float db) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * r.getHeight(); };
 
     const float colW = r.getWidth() / 2.0f;
@@ -146,15 +161,18 @@ void MeterView::paint (juce::Graphics& g)
             g.fillRect (bar.withTop (y));
             hmax = juce::jmax (hmax, hold[idx]);
         }
-        g.setColour (hmax > 0.0f ? p.meterClip : p.text);
-        g.drawText (hmax <= -99.0f ? juce::String ("-inf") : juce::String (hmax, 1),
-                    juce::Rectangle<float> (col.getX() - 4.0f, header.getY(), col.getWidth() + 8.0f, 16.0f),
-                    juce::Justification::centred);
+        const auto numberBox = juce::Rectangle<float> (col.getX() - 3.0f, header.getY(), col.getWidth() + 6.0f, rowH);
+        if (hmax > 0.0f)   // above 0 dB: impossible to overlook
+        {
+            g.setColour (p.meterClip);
+            g.fillRoundedRectangle (numberBox, 3.0f);
+        }
+        g.setColour (hmax > 0.0f ? p.meterClipText : p.text);
+        g.drawText (hmax <= -99.0f ? juce::String ("-inf") : fixedText (hmax, 1), numberBox, juce::Justification::centred, false);
         g.setColour (p.textDim);
-        g.drawText (grp == 0 ? "IN" : "OUT", juce::Rectangle<float> (col.getX() - 4.0f, header.getY() + 16.0f, col.getWidth() + 8.0f, 14.0f),
-                    juce::Justification::centred);
+        g.drawText (grp == 0 ? "IN" : "OUT", numberBox.translated (0.0f, rowH), juce::Justification::centred, false);
     }
-    g.setColour (p.line);
+    g.setColour (p.textDim);
     const float y0 = mapY (0.0f);
     g.drawHorizontalLine (juce::roundToInt (y0), r.getX(), r.getRight());
 }
@@ -165,10 +183,11 @@ SaveOverlay::SaveOverlay (std::function<void (const juce::String&)> onSave, std:
     : save (std::move (onSave)), cancel (std::move (onCancel)), exists (std::move (nameExists))
 {
     title.setText (ko (u8"프리셋 이름"), juce::dontSendNotification);
-    title.setFont (uiFont (14.0f, true));
+    title.setFont (pxFont (kTextPx, true));
+    title.setBorderSize ({ 0, 0, 0, 0 });
     addAndMakeVisible (title);
 
-    nameEditor.setFont (uiFont (15.0f));
+    nameEditor.setFont (pxFont (15.0f));
     nameEditor.onReturnKey = [this] { trySave (nameEditor.getText()); };
     nameEditor.onEscapeKey = [this] { cancel(); };
     addAndMakeVisible (nameEditor);
@@ -196,7 +215,7 @@ void SaveOverlay::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     g.fillAll (p.overlayVeil);
-    auto box = getLocalBounds().withSizeKeepingCentre (360, 132).toFloat();
+    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, kBoxH).toFloat();
     g.setColour (p.overlayBox);
     g.fillRoundedRectangle (box, 6.0f);
     g.setColour (p.line);
@@ -241,12 +260,12 @@ void GearButton::paintButton (juce::Graphics& g, bool over, bool down)
 
 void SaveOverlay::resized()
 {
-    auto box = getLocalBounds().withSizeKeepingCentre (360, 132).reduced (16, 12);
+    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, kBoxH).reduced (18, 14);
     title.setBounds (box.removeFromTop (24));
     box.removeFromTop (6);
-    nameEditor.setBounds (box.removeFromTop (30));
-    box.removeFromTop (12);
-    auto row = box.removeFromTop (28);
+    nameEditor.setBounds (box.removeFromTop (32));
+    box.removeFromTop (14);
+    auto row = box.removeFromTop (30);
     cancelButton.setBounds (row.removeFromRight (80));
     row.removeFromRight (8);
     saveButton.setBounds (row.removeFromRight (80));
@@ -262,10 +281,11 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     : AudioProcessorEditor (p), proc (p), spectrum (p), meters (p)
 {
     setLookAndFeel (&lnf);
+    addAndMakeVisible (content);
 
     // top bar
     gearButton.onClick = [this] { showSettingsMenu(); };
-    addAndMakeVisible (gearButton);
+    content.addAndMakeVisible (gearButton);
 
     presetBox.setTextWhenNothingSelected ("-");
     presetBox.onChange = [this]
@@ -279,7 +299,7 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
             lastPresetIndex = -2;   // the next timer tick shows what is current now (also when nothing could be loaded)
         }
     };
-    addAndMakeVisible (presetBox);
+    content.addAndMakeVisible (presetBox);
 
     prevButton.onClick = [this] { proc.presets.step (-1); };
     nextButton.onClick = [this] { proc.presets.step (+1); };
@@ -292,7 +312,6 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     aButton.onClick = [this] { proc.selectSlot (0); };
     bButton.onClick = [this] { proc.selectSlot (1); };
     copyButton.onClick = [this] { proc.copyActiveToOther(); };
-    copyButton.setTooltip (ko (u8"지금 세팅을 A/B의 다른 쪽에 복사"));
 
     deltaButton.setClickingTogglesState (true);
     bypassButton.setClickingTogglesState (true);
@@ -301,7 +320,7 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
 
     for (auto* b : { &prevButton, &nextButton, &saveButton, &undoButton, &redoButton, &aButton, &bButton,
                      &copyButton, &deltaButton, &bypassButton })
-        addAndMakeVisible (*b);
+        content.addAndMakeVisible (*b);
 
     // knobs
     struct K { const juce::String* id; const char* name; bool bipolar; };
@@ -319,48 +338,43 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     for (auto& d : defs)
     {
         knobs.push_back (std::make_unique<Knob> (proc.apvts, *d.id, d.name, d.bipolar));
-        addAndMakeVisible (*knobs.back());
+        content.addAndMakeVisible (*knobs.back());
     }
 
     autoGainButton.setClickingTogglesState (true);
-    autoGainButton.setTooltip (ko (u8"깎여서 줄어든 음량을 원음의 체감 음량에 천천히 맞춤"));
     autoGainAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::autogain, autoGainButton);
-    addAndMakeVisible (autoGainButton);
+    content.addAndMakeVisible (autoGainButton);
     autoGainValue.setJustificationType (juce::Justification::centred);
-    autoGainValue.setFont (uiFont (12.5f));
-    addAndMakeVisible (autoGainValue);
+    autoGainValue.setFont (pxFont (kTextPx));
+    autoGainValue.setBorderSize ({ 1, 2, 1, 2 });
+    content.addAndMakeVisible (autoGainValue);
 
-    addAndMakeVisible (spectrum);
-    addAndMakeVisible (meters);
+    content.addAndMakeVisible (spectrum);
+    content.addAndMakeVisible (meters);
 
     // bottom bar
     stereoLabel.setText ("Stereo", juce::dontSendNotification);
-    stereoLabel.setFont (uiFont (13.0f));
-    addAndMakeVisible (stereoLabel);
+    content.addAndMakeVisible (stereoLabel);
     stereoBox.addItemList ({ "L/R", "Mid/Side" }, 1);
-    addAndMakeVisible (stereoBox);
+    content.addAndMakeVisible (stereoBox);
     stereoAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, pid::stmode, stereoBox);
 
     // which channel is cut: both, or only the first (L / Mid) or the second (R / Side)
     targetLabel.setText ("Process", juce::dontSendNotification);
-    targetLabel.setFont (uiFont (13.0f));
-    addAndMakeVisible (targetLabel);
+    content.addAndMakeVisible (targetLabel);
     targetBox.addItemList ({ "Both", "Left", "Right" }, 1);
-    targetBox.setTooltip (ko (u8"스테레오 트랙에서 깎을 채널. Both = 둘 다, 나머지 = 한 채널만 (L/R 또는 Mid/Side)"));
-    addAndMakeVisible (targetBox);
+    content.addAndMakeVisible (targetBox);
     targetAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, pid::target, targetBox);
     refreshTargetBox();
 
     linkLabel.setText ("Link", juce::dontSendNotification);
-    linkLabel.setFont (uiFont (13.0f));
-    addAndMakeVisible (linkLabel);
+    content.addAndMakeVisible (linkLabel);
     linkSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     linkSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    addAndMakeVisible (linkSlider);
+    content.addAndMakeVisible (linkSlider);
     linkAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, pid::link, linkSlider);
     linkSlider.setDoubleClickReturnValue (true, 100.0);
-    linkValue.setFont (uiFont (13.0f));
-    addAndMakeVisible (linkValue);
+    content.addAndMakeVisible (linkValue);
     linkSlider.onValueChange = [this] { linkValue.setText (juce::String (juce::roundToInt (linkSlider.getValue())) + " %", juce::dontSendNotification); };
     linkSlider.onValueChange();
 
@@ -369,16 +383,28 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     listenButton.setClickingTogglesState (true);
     scAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::sidechain, scButton);
     listenAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::sclisten, listenButton);
-    addAndMakeVisible (scButton);
-    addAndMakeVisible (listenButton);
+    content.addAndMakeVisible (scButton);
+    content.addAndMakeVisible (listenButton);
 
-    latencyLabel.setFont (uiFont (12.0f));
     latencyLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (latencyLabel);
+    content.addAndMakeVisible (latencyLabel);
+    for (auto* l : { &stereoLabel, &targetLabel, &linkLabel, &linkValue, &latencyLabel })
+    {
+        l->setFont (pxFont (kTextPx));
+        l->setBorderSize ({ 0, 0, 0, 0 });
+    }
 
-    hintLabel.setFont (uiFont (12.0f));
-    hintLabel.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (hintLabel);
+    // hint bar: what the mouse is over
+    hintLabel.setFont (pxFont (kHintPx));
+    versionLabel.setText (juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, juce::dontSendNotification);
+    versionLabel.setFont (pxFont (kTextPx));
+    versionLabel.setJustificationType (juce::Justification::centredRight);
+    for (auto* l : { &hintLabel, &versionLabel })
+    {
+        l->setBorderSize ({ 0, 0, 0, 0 });
+        content.addAndMakeVisible (*l);
+    }
+    setHints();
 
     applyThemeColours();
     theme->addChangeListener (this);
@@ -386,8 +412,7 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     addMouseListener (this, true);   // begin a new undo transaction on every click
 
     setResizable (true, true);
-    setResizeLimits (900, 560, 2400, 1500);
-    setSize (juce::jlimit (900, 2400, proc.uiWidth), juce::jlimit (560, 1500, proc.uiHeight));
+    applyScale (theme->getScale());
 
     refreshPresetBox();
 
@@ -429,6 +454,20 @@ TamerAudioProcessorEditor::~TamerAudioProcessorEditor()
 void TamerAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     applyTheme();
+    if (theme->getScale() != scale)
+        applyScale (theme->getScale());
+}
+
+// The window grows or shrinks with the scale; what the session stores is its size at 100 %.
+void TamerAudioProcessorEditor::applyScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    const int w = juce::jlimit (kMinW, kMaxW, proc.uiWidth), h = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
+    auto scaled = [this] (int v) { return juce::roundToInt ((float) v * scale); };
+    setResizeLimits (scaled (kMinW), scaled (kMinH), scaled (kMaxW), scaled (kMaxH));
+    content.setTransform (juce::AffineTransform::scale (scale));
+    setSize (scaled (w), scaled (h));
+    resized();
 }
 
 void TamerAudioProcessorEditor::applyTheme()
@@ -448,12 +487,15 @@ void TamerAudioProcessorEditor::applyThemeColours()
     autoGainValue.setColour (juce::Label::outlineColourId, p.line);
     autoGainValue.setColour (juce::Label::textColourId, autoGainButton.getToggleState() ? p.accentText : p.textDim);
     bypassButton.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);
-    for (auto* l : { &stereoLabel, &targetLabel, &linkLabel, &latencyLabel, &hintLabel })
+    bypassButton.setColour (juce::TextButton::textColourOnId, p.bypassOnText);
+    for (auto* l : { &latencyLabel, &versionLabel })
         l->setColour (juce::Label::textColourId, p.textDim);
     const int slot = proc.getActiveSlot();
     aButton.setColour (juce::TextButton::buttonColourId, slot == 0 ? p.buttonOn : p.field);
     bButton.setColour (juce::TextButton::buttonColourId, slot == 1 ? p.buttonOn : p.field);
 }
+
+static constexpr int kScalePercent[] = { 75, 100, 125, 150, 200 };
 
 juce::PopupMenu TamerAudioProcessorEditor::createSettingsMenu() const
 {
@@ -462,6 +504,9 @@ juce::PopupMenu TamerAudioProcessorEditor::createSettingsMenu() const
     m.addSectionHeader ("Theme");
     m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
     m.addItem (2, "Dark", true, cur == ThemeId::Dark);
+    m.addSectionHeader (ko (u8"화면 배율 (UI Scale)"));
+    for (int i = 0; i < (int) std::size (kScalePercent); ++i)
+        m.addItem (10 + i, juce::String (kScalePercent[i]) + " %", true, juce::roundToInt (scale * 100.0f) == kScalePercent[i]);
     m.addSeparator();
     m.addItem (99, juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, false, false);   // to read, not to choose
     return m;
@@ -473,6 +518,8 @@ void TamerAudioProcessorEditor::settingsMenuChosen (int result)
         theme->setTheme (ThemeId::Sakura);
     else if (result == 2)
         theme->setTheme (ThemeId::Dark);
+    else if (result >= 10 && result < 10 + (int) std::size (kScalePercent))
+        theme->setScale ((float) kScalePercent[result - 10] / 100.0f);
 }
 
 void TamerAudioProcessorEditor::showSettingsMenu (juce::Component* parentForTesting)
@@ -515,8 +562,76 @@ void TamerAudioProcessorEditor::refreshTargetBox()
     targetLabel.setEnabled (stereo);
 }
 
-// The hint is shown whole or not at all: the longest of these that fits, never squeezed or cut.
-void TamerAudioProcessorEditor::layoutHint()
+void TamerAudioProcessorEditor::setHints()
+{
+    setHint (presetBox, ko (u8"프리셋 — 위쪽은 기본 제공, 구분선 아래는 내가 저장한 것   * = 불러온 뒤에 값을 바꿈"));
+    setHint (prevButton, ko (u8"이전 프리셋"));
+    setHint (nextButton, ko (u8"다음 프리셋"));
+    setHint (saveButton, ko (u8"Save — 지금 설정을 내 프리셋으로 저장"));
+    setHint (undoButton, ko (u8"Undo — 마지막으로 바꾼 것 되돌리기"));
+    setHint (redoButton, ko (u8"Redo — 되돌린 것 다시 적용"));
+    setHint (aButton, ko (u8"A — 비교용 설정 A. A와 B에 서로 다른 설정을 두고 오가며 들어 봅니다"));
+    setHint (bButton, ko (u8"B — 비교용 설정 B. A와 B에 서로 다른 설정을 두고 오가며 들어 봅니다"));
+    setHint (copyButton, ko (u8"Copy — 지금 설정을 A/B의 다른 쪽에 복사"));
+    setHint (deltaButton, ko (u8"Delta — 깎아 낸 소리만 듣기. 확인한 뒤에 꼭 끄세요"));
+    setHint (bypassButton, ko (u8"Bypass — 처리하지 않은 원음 듣기 (켜고 꺼도 타이밍은 밀리지 않습니다)"));
+    setHint (gearButton, ko (u8"설정 — 테마 (Sakura / Dark), 화면 배율"));
+
+    // the default is told with the knob's own text, so the two cannot differ
+    const char* const knobHints[] = {
+        u8"Depth — 튀는 소리를 최대 몇 dB까지 깎을지 정합니다",
+        u8"Sensitivity — 얼마나 작게 튀는 소리까지 잡을지. 높일수록 많이 잡습니다",
+        u8"Q — 높이면 좁은 소리만 좁게, 낮추면 넓게 다듬습니다",
+        u8"Attack — 소리가 튈 때 얼마나 빨리 깎기 시작할지",
+        u8"Release — 튀는 소리가 지나간 뒤 얼마나 빨리 놓을지",
+        u8"Threshold — 이보다 작은 소리는 건드리지 않습니다. 그래프의 Threshold 선과 같습니다",
+        u8"Slope — Threshold 선의 기울기 (1 kHz 기준). 화면의 스펙트럼도 같이 기울어집니다",
+        u8"Mix — 원음과 처리한 소리의 비율. 0 %면 원음 그대로입니다",
+        u8"Output — 플러그인에서 나가는 소리의 크기",
+    };
+    jassert (std::size (knobHints) == knobs.size());
+    for (size_t i = 0; i < knobs.size(); ++i)
+        setHint (*knobs[i], ko (knobHints[i]) + ko (u8" (더블클릭 = ") + knobs[i]->getDefaultText() + ")");
+
+    const auto autoGain = ko (u8"Auto Gain — 깎여서 줄어든 만큼 자동으로 올려 원음과 비슷한 크기로 맞춥니다");
+    setHint (autoGainButton, autoGain);
+    setHint (autoGainValue, ko (u8"Auto Gain이 지금 올리는 양 (꺼져 있을 때는 켜면 올라갈 양)"));
+    setHint (meters, ko (u8"IN / OUT — 들어오는 소리와 나가는 소리의 피크 (dBFS). 0 dB를 넘으면 숫자가 빨간 칸으로 바뀝니다"));
+
+    const auto stereo = ko (u8"Stereo — 채널을 좌우 (L/R)로 다룰지, 가운데와 양옆 (Mid/Side)으로 다룰지");
+    setHint (stereoLabel, stereo);
+    setHint (stereoBox, stereo);
+    const auto process = ko (u8"Process — 스테레오 트랙에서 깎을 채널. Both = 둘 다, 나머지 = 그 채널만");
+    setHint (targetLabel, process);
+    setHint (targetBox, process);
+    const auto link = ko (u8"Link — 두 채널을 얼마나 똑같이 깎을지. 100 %면 좌우 이미지가 그대로입니다 (더블클릭 = 100 %)");
+    for (auto* c : std::initializer_list<juce::Component*> { &linkLabel, &linkSlider, &linkValue })
+        setHint (*c, link);
+    setHint (scButton, ko (u8"SC — 어디를 깎을지를 사이드체인으로 들어온 소리로 정합니다 (깎이는 것은 이 트랙)"));
+    setHint (listenButton, ko (u8"Listen — 사이드체인으로 들어온 소리 듣기 (SC가 켜져 있을 때만)"));
+    setHint (latencyLabel, ko (u8"이 플러그인이 만드는 지연. DAW가 자동으로 맞춥니다"));
+
+    setHint (spectrum.testCurveButton (SpectrumView::Curve::Amount), ko (u8"Amount — 주파수마다 얼마나 깎을지 정하는 곡선 (100 % = Depth만큼)"));
+    setHint (spectrum.testCurveButton (SpectrumView::Curve::Sens), ko (u8"Sensitivity — 주파수마다 얼마나 예민하게 잡을지 정하는 곡선 (Sensitivity 노브에 더해짐)"));
+}
+
+juce::String TamerAudioProcessorEditor::hintFor (juce::Component* c) const
+{
+    for (auto* x = c; x != nullptr && x != &content; x = x->getParentComponent())
+    {
+        if (x == &spectrum)
+        {
+            const auto h = spectrum.getHint();
+            return h.isNotEmpty() ? h : idleHint();
+        }
+        if (const auto* h = x->getProperties().getVarPointer ("hint"))
+            return h->toString();
+    }
+    return idleHint();
+}
+
+// Shown whole: the longest of these that fits, never squeezed or cut.
+juce::String TamerAudioProcessorEditor::idleHint() const
 {
     // the key is called Option on a Mac keyboard
    #if JUCE_MAC
@@ -525,22 +640,22 @@ void TamerAudioProcessorEditor::layoutHint()
     const juce::String listen = "Alt" + ko (u8"+누름: 대역 듣기");
    #endif
     const juce::String variants[] = {
-        ko (u8"더블클릭: 노드 추가/삭제   드래그: 이동   휠: 폭   우클릭: 종류   노란 선: Threshold   ") + listen,
+        ko (u8"더블클릭: 노드 추가/삭제   드래그: 이동   휠: 폭   우클릭: 종류   Threshold 선: 끌기   ") + listen,
         ko (u8"더블클릭: 노드 추가/삭제   휠: 폭   우클릭: 종류   ") + listen,
         ko (u8"더블클릭: 노드   휠: 폭   ") + listen,
         listen,
     };
-    const int room = hintLabel.getWidth() - hintLabel.getBorderSize().getLeftAndRight();
-    juce::String chosen;
     for (auto& t : variants)
-    {
-        if (juce::GlyphArrangement::getStringWidthInt (uiFont (12.0f), t) <= room)
-        {
-            chosen = t;
-            break;
-        }
-    }
-    hintLabel.setText (chosen, juce::dontSendNotification);
+        if (textWidth (hintLabel.getFont(), t) <= hintLabel.getWidth())
+            return t;
+    return {};
+}
+
+void TamerAudioProcessorEditor::refreshHint()
+{
+    auto* under = testHintTarget != nullptr ? testHintTarget.getComponent()
+                                            : juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    hintLabel.setText (hintFor (under != nullptr && content.isParentOf (under) ? under : nullptr), juce::dontSendNotification);
 }
 
 void TamerAudioProcessorEditor::refreshPresetBox()
@@ -591,8 +706,8 @@ void TamerAudioProcessorEditor::openSaveOverlay()
             juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });
         },
         [safe] (const juce::String& name) { return safe != nullptr && safe->proc.presets.userPresetExists (name); });
-    addAndMakeVisible (*saveOverlay);
-    saveOverlay->setBounds (getLocalBounds());
+    content.addAndMakeVisible (*saveOverlay);
+    saveOverlay->setBounds (content.getLocalBounds());
     saveOverlay->focus();
 }
 
@@ -652,31 +767,40 @@ void TamerAudioProcessorEditor::timerCallback()
     latencyLabel.setText ("Latency " + juce::String (lat) + " smp"
                               + (sr > 0.0 ? " (" + juce::String (1000.0 * lat / sr, 1) + " ms)" : juce::String()),
                           juce::dontSendNotification);
+    refreshHint();
 }
 
 void TamerAudioProcessorEditor::paint (juce::Graphics& g)
 {
+    g.fillAll (pal().bg);
+}
+
+void TamerAudioProcessorEditor::paintContent (juce::Graphics& g)
+{
     const auto& p = pal();
+    const auto area = content.getLocalBounds();
+    const float w = (float) area.getWidth();
     g.fillAll (p.bg);
 
-    auto top = getLocalBounds().removeFromTop (40);
+    auto top = area.withHeight (kHeaderH);
     g.setColour (p.bar);
     g.fillRect (top);
     g.setColour (p.line);
-    g.drawHorizontalLine (top.getBottom() - 1, 0.0f, (float) getWidth());
+    g.drawHorizontalLine (top.getBottom() - 1, 0.0f, w);
 
     if (showTitle)
     {
-        g.setFont (uiFont (22.0f, true));
+        g.setFont (titleFont());
         g.setColour (p.title);
-        g.drawText ("TAMER", titleArea, juce::Justification::centred);
+        g.drawText ("TAMER", titleArea, juce::Justification::centred, false);
     }
 
-    auto bottom = getLocalBounds().removeFromBottom (32);
+    auto bottom = area.withTop (area.getBottom() - kBarH - kHintH);
     g.setColour (p.bar);
     g.fillRect (bottom);
     g.setColour (p.line);
-    g.drawHorizontalLine (bottom.getY(), 0.0f, (float) getWidth());
+    g.drawHorizontalLine (bottom.getY(), 0.0f, w);
+    g.drawHorizontalLine (area.getBottom() - kHintH, 0.0f, w);
 
     g.setColour (p.line);
     for (auto& s : groupSeparators)
@@ -686,61 +810,89 @@ void TamerAudioProcessorEditor::paint (juce::Graphics& g)
 
 void TamerAudioProcessorEditor::resized()
 {
-    proc.uiWidth = getWidth();
-    proc.uiHeight = getHeight();
+    const int w = juce::roundToInt ((float) getWidth() / scale), h = juce::roundToInt ((float) getHeight() / scale);
+    proc.uiWidth = w;
+    proc.uiHeight = h;
+    content.setBounds (0, 0, w, h);   // (lays itself out: layoutContent)
+}
 
-    auto r = getLocalBounds();
+// Every button is as wide as its text in the system's font; what is left goes to the preset box and the title.
+void TamerAudioProcessorEditor::layoutHeader (juce::Rectangle<int> top)
+{
+    const auto font = pxFont (kTextPx);
+    const bool narrow = content.getWidth() < 1000;
+    const int pad = narrow ? 9 : 11, gap = narrow ? 10 : 14;
+    auto wide = [&font, pad] (const juce::Button& b) { return textWidth (font, b.getButtonText()) + 2 * pad; };
 
-    // top bar
-    auto top = r.removeFromTop (40).reduced (8, 6);
-    presetBox.setBounds (top.removeFromLeft (juce::jlimit (200, 240, getWidth() - 700)));   // narrower in a small window: room for the title
+    gearButton.setBounds (top.removeFromRight (30));
+    top.removeFromRight (6);
+    bypassButton.setBounds (top.removeFromRight (wide (bypassButton)));
+    top.removeFromRight (4);
+    deltaButton.setBounds (top.removeFromRight (wide (deltaButton)));
+
+    int fixed = 26 + 26 + 3 * 4 + 2 * 2 + 4 + 2 * gap + 2 * 27;
+    for (auto* b : { &saveButton, &undoButton, &redoButton, &copyButton })
+        fixed += wide (*b);
+    const int title = textWidth (titleFont(), "TAMER") + 24;
+    presetBox.setBounds (top.removeFromLeft (juce::jlimit (150, 240, top.getWidth() - fixed - title)));
     top.removeFromLeft (4);
     prevButton.setBounds (top.removeFromLeft (26));
     top.removeFromLeft (2);
     nextButton.setBounds (top.removeFromLeft (26));
     top.removeFromLeft (4);
-    saveButton.setBounds (top.removeFromLeft (52));
-    top.removeFromLeft (14);
-    undoButton.setBounds (top.removeFromLeft (54));
+    saveButton.setBounds (top.removeFromLeft (wide (saveButton)));
+    top.removeFromLeft (gap);
+    undoButton.setBounds (top.removeFromLeft (wide (undoButton)));
     top.removeFromLeft (4);
-    redoButton.setBounds (top.removeFromLeft (54));
-    top.removeFromLeft (14);
-    aButton.setBounds (top.removeFromLeft (30));
+    redoButton.setBounds (top.removeFromLeft (wide (redoButton)));
+    top.removeFromLeft (gap);
+    aButton.setBounds (top.removeFromLeft (27));
     top.removeFromLeft (2);
-    bButton.setBounds (top.removeFromLeft (30));
+    bButton.setBounds (top.removeFromLeft (27));
     top.removeFromLeft (4);
-    copyButton.setBounds (top.removeFromLeft (52));
-    gearButton.setBounds (top.removeFromRight (30));
-    top.removeFromRight (6);
-    bypassButton.setBounds (top.removeFromRight (72));
-    top.removeFromRight (6);
-    deltaButton.setBounds (top.removeFromRight (64));
-    titleArea = juce::Rectangle<int> (copyButton.getRight() + 8, 0,
-                                      juce::jmax (0, deltaButton.getX() - 8 - (copyButton.getRight() + 8)), 40);
-    showTitle = juce::GlyphArrangement::getStringWidthInt (uiFont (22.0f, true), "TAMER") + 6 <= titleArea.getWidth();
+    copyButton.setBounds (top.removeFromLeft (wide (copyButton)));
+    titleArea = { copyButton.getRight(), 0, juce::jmax (0, deltaButton.getX() - copyButton.getRight()), kHeaderH };
+    showTitle = title <= titleArea.getWidth();
+}
+
+void TamerAudioProcessorEditor::layoutContent()
+{
+    auto r = content.getLocalBounds();
+    layoutHeader (r.removeFromTop (kHeaderH).reduced (8, 6));
+
+    // hint bar (the window's corner grip is at its right end)
+    auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (12).withTrimmedRight (22);
+    versionLabel.setBounds (hint.removeFromRight (textWidth (versionLabel.getFont(), versionLabel.getText()) + 2));
+    hint.removeFromRight (12);
+    hintLabel.setBounds (hint);
 
     // bottom bar
-    auto bottom = r.removeFromBottom (32).reduced (10, 5);
-    const bool narrow = getWidth() < 1040;
-    stereoLabel.setBounds (bottom.removeFromLeft (48));
-    stereoBox.setBounds (bottom.removeFromLeft (104));
-    bottom.removeFromLeft (narrow ? 6 : 12);
-    targetLabel.setBounds (bottom.removeFromLeft (60));
-    targetBox.setBounds (bottom.removeFromLeft (84));
-    bottom.removeFromLeft (narrow ? 6 : 14);
-    linkLabel.setBounds (bottom.removeFromLeft (34));
-    linkSlider.setBounds (bottom.removeFromLeft (narrow ? 96 : 140));
-    linkValue.setBounds (bottom.removeFromLeft (52));
-    scButton.setBounds (bottom.removeFromLeft (38));
-    bottom.removeFromLeft (4);
-    listenButton.setBounds (bottom.removeFromLeft (56));
-    bottom.removeFromLeft (8);
-    latencyLabel.setBounds (bottom.removeFromRight (176));
-    hintLabel.setBounds (bottom);
-    layoutHint();
+    auto bottom = r.removeFromBottom (kBarH).reduced (12, 5);
+    const bool narrow = content.getWidth() < 1000;
+    const int space = narrow ? 10 : 22;
+    const auto font = pxFont (kTextPx);
+    auto label = [&bottom] (juce::Label& l) { l.setBounds (bottom.removeFromLeft (textWidth (l.getFont(), l.getText()) + 8)); };
+    auto box = [&bottom, &font] (juce::ComboBox& b, const char* widest) { b.setBounds (bottom.removeFromLeft (textWidth (font, widest) + 44)); };
+    label (stereoLabel);
+    box (stereoBox, "Mid/Side");
+    bottom.removeFromLeft (space);
+    label (targetLabel);
+    box (targetBox, "Right");
+    bottom.removeFromLeft (space);
+    label (linkLabel);
+    linkSlider.setBounds (bottom.removeFromLeft (narrow ? 84 : 130));
+    bottom.removeFromLeft (6);
+    linkValue.setBounds (bottom.removeFromLeft (textWidth (font, "100 %") + 4));
+    bottom.removeFromLeft (space);
+    for (auto* b : { &scButton, &listenButton })
+    {
+        b->setBounds (bottom.removeFromLeft (textWidth (font, b->getButtonText()) + 22));
+        bottom.removeFromLeft (4);
+    }
+    latencyLabel.setBounds (bottom);
 
     // knob row: [Depth Sens Q Attack Release] | [Threshold Slope] | [Mix Output]
-    knobRow = r.removeFromTop (124).reduced (10, 6);
+    knobRow = r.removeFromTop (kKnobRowH).reduced (10, 0).withTrimmedTop (7);
     const int n = (int) knobs.size();
     const int gap = 18;
     const int kw = juce::jmin (110, (knobRow.getWidth() - 2 * gap) / (n + 1));
@@ -750,23 +902,24 @@ void TamerAudioProcessorEditor::resized()
         if (i == 5 || i == 7)
         {
             auto sep = kr.removeFromLeft (gap);
-            groupSeparators[i == 5 ? 0 : 1] = sep.withSizeKeepingCentre (1, sep.getHeight() - 30);
+            groupSeparators[i == 5 ? 0 : 1] = sep.withSizeKeepingCentre (1, sep.getHeight() - 36);
         }
         knobs[(size_t) i]->setBounds (kr.removeFromLeft (kw));
     }
     {
         // Auto Gain column next to Output: readout box on top (like the knob value boxes), toggle below
         auto col = kr.removeFromLeft (kw);
-        autoGainValue.setBounds (col.removeFromTop (20).reduced (6, 0));
-        autoGainButton.setBounds (col.withSizeKeepingCentre (juce::jmin (kw - 8, 92), 28).translated (0, -8));
+        autoGainValue.setBounds (col.removeFromTop (24).reduced (4, 0));
+        autoGainButton.setBounds (col.withSizeKeepingCentre (juce::jmin (kw, textWidth (font, autoGainButton.getButtonText()) + 24), 30)
+                                      .translated (0, -10));
     }
 
     // display + meters
-    r.reduce (8, 4);
-    meters.setBounds (r.removeFromRight (64));
-    r.removeFromRight (6);
+    r = r.withTrimmedLeft (8).withTrimmedRight (10).withTrimmedBottom (4);
+    meters.setBounds (r.removeFromRight (2 * textWidth (font, "-60.0") + 22));
+    r.removeFromRight (4);
     spectrum.setBounds (r);
 
     if (saveOverlay != nullptr)
-        saveOverlay->setBounds (getLocalBounds());
+        saveOverlay->setBounds (content.getLocalBounds());
 }

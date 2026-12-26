@@ -51,6 +51,13 @@ static void saveImage (const Image& img, const File& f)
     say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
 }
 
+// The controls of the window (they sit in a component of their own, which carries the UI scale).
+static const Array<Component*>& partsOf (Component& editor)
+{
+    auto* e = dynamic_cast<TamerAudioProcessorEditor*> (&editor);
+    return (e != nullptr ? e->getContent() : editor).getChildren();
+}
+
 static void savePng (Component& c, const File& f)
 {
     saveImage (c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f), f);
@@ -215,7 +222,7 @@ int main (int mainArgc, char* mainArgv[])
     {
 #ifndef TAMER_OLD_SOURCES
         // every run starts with an empty GR peak hold, so a screenshot shows the hold of the audio it was fed
-        for (auto* c : ed->getChildren())
+        for (auto* c : partsOf (*ed))
             if (auto* view = dynamic_cast<SpectrumView*> (c))
                 view->testResetGrPeak();
 #endif
@@ -276,7 +283,7 @@ int main (int mainArgc, char* mainArgv[])
     settle();
 
     SpectrumView* sv = nullptr;
-    for (auto* c : ed->getChildren())
+    for (auto* c : partsOf (*ed))
         if (auto* s = dynamic_cast<SpectrumView*> (c))
             sv = s;
     if (sv == nullptr) { say ("FAIL: SpectrumView not found"); return 3; }
@@ -428,14 +435,14 @@ int main (int mainArgc, char* mainArgv[])
 
     auto findView = [&]() -> SpectrumView*
     {
-        for (auto* c : ed->getChildren())
+        for (auto* c : partsOf (*ed))
             if (auto* s = dynamic_cast<SpectrumView*> (c))
                 return s;
         return nullptr;
     };
     auto findButton = [&] (const String& text) -> TextButton*
     {
-        for (auto* c : ed->getChildren())
+        for (auto* c : partsOf (*ed))
             if (auto* b = dynamic_cast<TextButton*> (c); b != nullptr && b->getButtonText() == text)
                 return b;
         return nullptr;
@@ -641,7 +648,7 @@ int main (int mainArgc, char* mainArgv[])
     {
         edT = dynamic_cast<TamerAudioProcessorEditor*> (ed.get());
         MeterView* mv = nullptr;
-        for (auto* c : ed->getChildren())
+        for (auto* c : partsOf (*ed))
             if (auto* m = dynamic_cast<MeterView*> (c))
                 mv = m;
         auto* sv2 = findView();
@@ -709,12 +716,12 @@ int main (int mainArgc, char* mainArgv[])
         auto gearPlacedOk = [] (Component& editor)
         {
             Component* gear = nullptr;
-            for (auto* c : editor.getChildren())
+            for (auto* c : partsOf (editor))
                 if (dynamic_cast<GearButton*> (c) != nullptr)
                     gear = c;
             if (gear == nullptr || ! gear->isVisible() || gear->getRight() > editor.getWidth() || gear->getBottom() > 40)
                 return 0.0f;
-            for (auto* c : editor.getChildren())
+            for (auto* c : partsOf (editor))
                 if (c != gear && c->isVisible() && c->getBounds().intersects (gear->getBounds()))
                     return 0.0f;
             return 1.0f;
@@ -737,7 +744,7 @@ int main (int mainArgc, char* mainArgv[])
         auto snapshotEditing = [&] (const String& tag)
         {
             Label* valueBox = nullptr;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* k = dynamic_cast<Knob*> (c))
                     for (auto* kc : k->getChildren())
                         if (auto* l = dynamic_cast<Label*> (kc); l != nullptr && l->isEditableOnDoubleClick() && valueBox == nullptr)
@@ -756,12 +763,12 @@ int main (int mainArgc, char* mainArgv[])
             valueBox->hideEditor (true);
             settle();
 
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* b = dynamic_cast<TextButton*> (c); b != nullptr && b->getButtonText() == "Save")
                     b->triggerClick();
             settle();
             SaveOverlay* overlay = nullptr;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* o = dynamic_cast<SaveOverlay*> (c))
                     overlay = o;
             check1 ("theme" + tag + ": Save opens the preset-name dialog", overlay != nullptr);
@@ -773,7 +780,7 @@ int main (int mainArgc, char* mainArgv[])
                     b->triggerClick();
             settle();
             bool closed = true;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (dynamic_cast<SaveOverlay*> (c) != nullptr)
                     closed = false;
             check1 ("theme" + tag + ": Cancel closes the dialog", closed);
@@ -786,8 +793,9 @@ int main (int mainArgc, char* mainArgv[])
         check1 ("theme: window drawn in Sakura", drawnIn (*ed, ThemeId::Sakura) > 0.5f);
         check1 ("theme: gear button at the top right, overlaps nothing (1120 px)", gearPlacedOk (*ed) > 0.5f);
         say ("    menu: " + menuText (*ted));
-        const String versionLine = "-|" + String (JucePlugin_Name) + " " + JucePlugin_VersionString + "(disabled)|";
-        check1 ("theme: menu Theme / Sakura (ticked) / Dark, then the version (cannot be chosen)",
+        const String versionLine = String::fromUTF8 (u8"#화면 배율 (UI Scale)|75 %|100 %*|125 %|150 %|200 %|") + "-|"
+                                   + String (JucePlugin_Name) + " " + JucePlugin_VersionString + "(disabled)|";
+        check1 ("theme: menu Theme / Sakura (ticked) / Dark, UI Scale, then the version (cannot be chosen)",
                 menuText (*ted) == "#Theme|Sakura*|Dark|" + versionLine);
         {
             const auto m = ted->createSettingsMenu();
@@ -1024,7 +1032,7 @@ int main (int mainArgc, char* mainArgv[])
         auto findKnobs = [&]
         {
             knobList.clear();
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* k = dynamic_cast<Knob*> (c))
                     knobList.push_back (k);
         };
@@ -1810,7 +1818,7 @@ int main (int mainArgc, char* mainArgv[])
         say ("presets:");
         {
             ComboBox* presetBox = nullptr;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* cb = dynamic_cast<ComboBox*> (c); cb != nullptr && cb->getNumItems() >= 7)
                     presetBox = cb;
             expect ("preset: preset box found", presetBox != nullptr);
@@ -1866,7 +1874,7 @@ int main (int mainArgc, char* mainArgv[])
                 setP ("depth", 15.0f);
                 clickButton ("Save");
                 SaveOverlay* overlay = nullptr;
-                for (auto* c : ed->getChildren())
+                for (auto* c : partsOf (*ed))
                     if (auto* o = dynamic_cast<SaveOverlay*> (c))
                         overlay = o;
                 expect ("preset: Save opens the name dialog", overlay != nullptr);
@@ -1990,7 +1998,7 @@ int main (int mainArgc, char* mainArgv[])
             crampedAt (1120, 680, "");
             expect ("title: TAMER is drawn at 1120 x 680", titleDrawn());
             String hintText;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* l = dynamic_cast<Label*> (c); l != nullptr && l->getText().contains (String::fromUTF8 (u8"대역 듣기")))
                     hintText = l->getText();
 #ifndef TAMER_OLD_SOURCES
@@ -2005,9 +2013,9 @@ int main (int mainArgc, char* mainArgv[])
             ed->setSize (1120, 680);
 
             bool hasTooltips = false;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 hasTooltips = hasTooltips || dynamic_cast<TooltipWindow*> (c) != nullptr;
-            expect ("tooltips: the editor has a tooltip window", hasTooltips);
+            expect ("hints: no tooltip window (the bar at the bottom explains what the mouse is over)", ! hasTooltips);
 
             ted->settingsMenuChosen (2);   // Dark, in a window that was opened in Sakura
             settle();
@@ -2069,15 +2077,16 @@ int main (int mainArgc, char* mainArgv[])
             savePng (*ed, File (prefix + "_gr.png"));   // paints the label
             expect ("gr: the label reads Max ... dB @ ... (" + v->testGrLabelText() + ")",
                     v->testGrLabelText().startsWith ("Max -") && v->testGrLabelText().contains (" dB @ ") && ! v->testGrLabelArea().isEmpty());
-            expect ("gr: the label is inside the plot", v->testPlot().contains (v->testGrLabelArea()));
+            expect ("gr: the label is in the line above the plot, not over the curves",
+                    v->testGrLabelArea().getBottom() <= v->testPlot().getY() && v->getLocalBounds().toFloat().contains (v->testGrLabelArea()));
             {
-                // the label explains itself in a tooltip; the rest of the plot has none
+                // the label explains itself in the hint bar; the empty plot has nothing of its own to say
                 const auto c = v->testGrLabelArea().getCentre();
                 v->mouseMove (evOn (v, c, c, 0, false));
-                expect ("gr: the Max label has a tooltip (" + v->getTooltip() + ")", v->getTooltip().isNotEmpty());
+                expect ("gr: the Max label has a hint (" + v->getHint() + ")", v->getHint().isNotEmpty());
                 const Point<float> away { v->testPlot().getCentreX(), v->testPlot().getCentreY() + 60.0f };
                 v->mouseMove (evOn (v, away, away, 0, false));
-                expect ("gr: ... and no tooltip elsewhere in the plot", v->getTooltip().isEmpty());
+                expect ("gr: ... and that hint is gone elsewhere in the plot", v->getHint().isEmpty());
                 v->mouseExit (evOn (v, away, away, 0, false));
             }
             MessageManager::getInstance()->runDispatchLoopUntil (500);   // no audio: the live curve falls, the hold stays
@@ -2467,7 +2476,7 @@ int main (int mainArgc, char* mainArgv[])
         {
             ComboBox* targetBox = nullptr;
             ComboBox* stereoBox = nullptr;
-            for (auto* c : ed->getChildren())
+            for (auto* c : partsOf (*ed))
                 if (auto* cb = dynamic_cast<ComboBox*> (c))
                 {
                     if (cb->getNumItems() == 3) targetBox = cb;
@@ -2526,7 +2535,7 @@ int main (int mainArgc, char* mainArgv[])
                 me->setSize (1120, 680);
                 settle();
                 bool found = false, enabled = true;
-                for (auto* c : me->getChildren())
+                for (auto* c : partsOf (*me))
                     if (auto* cb = dynamic_cast<ComboBox*> (c); cb != nullptr && cb->getNumItems() == 3)
                     {
                         found = true;
@@ -2713,7 +2722,7 @@ int main (int mainArgc, char* mainArgv[])
             check ("preset: > after the last one goes to the first", (float) proc->presets.getCurrentIndex(), 0.0f, 0.0f);
             {
                 ComboBox* box = nullptr;
-                for (auto* c : ed->getChildren())
+                for (auto* c : partsOf (*ed))
                     if (auto* cb = dynamic_cast<ComboBox*> (c); cb != nullptr && cb->getNumItems() >= 7)
                         box = cb;
                 auto otherOwner = std::make_unique<TamerAudioProcessor>();   auto& other = *otherOwner;   // (not on the stack: it is large)
@@ -2969,7 +2978,7 @@ int main (int mainArgc, char* mainArgv[])
             auto* wt = dynamic_cast<TamerAudioProcessorEditor*> (we.get());
             MeterView* mv = nullptr;
             SpectrumView* wv = nullptr;
-            for (auto* c : we->getChildren())
+            for (auto* c : partsOf (*we))
             {
                 if (auto* m = dynamic_cast<MeterView*> (c))      mv = m;
                 if (auto* s = dynamic_cast<SpectrumView*> (c))   wv = s;

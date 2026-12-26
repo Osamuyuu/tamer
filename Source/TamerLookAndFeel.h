@@ -22,6 +22,13 @@ inline juce::Font uiFont (float height, bool bold = false)
     return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
 }
 
+/** A font by the size its letters have, in px (em). uiFont() takes JUCE's height, ascent + descent: 1.33 em in Malgun Gothic,
+    1.2 em in Apple SD Gothic Neo, so the same number would give two sizes. */
+inline juce::Font pxFont (float px, bool bold = false) { return uiFont (px, bold).withPointHeight (px); }
+
+/** Width of a text in whole px, with what the system's fonts may add to the last letter. */
+inline int textWidth (const juce::Font& f, const juce::String& t) { return juce::GlyphArrangement::getStringWidthInt (f, t) + 1; }
+
 class TamerLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -36,6 +43,12 @@ public:
                            float minSliderPos, float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
                                bool isMouseOverButton, bool isButtonDown) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool isMouseOverButton, bool isButtonDown) override;
+    void drawLabel (juce::Graphics&, juce::Label&) override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>& area, bool isSeparator, bool isActive,
+                            bool isHighlighted, bool isTicked, bool hasSubMenu, const juce::String& text,
+                            const juce::String& shortcutKeyText, const juce::Drawable* icon,
+                            const juce::Colour* textColour) override;
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     juce::Font getLabelFont (juce::Label&) override;

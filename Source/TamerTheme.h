@@ -15,21 +15,25 @@ struct Palette
     juce::Colour bg;                   // display and knob row
     juce::Colour bar;                  // top and bottom bars
     juce::Colour field;                // value boxes, buttons, combo boxes
-    juce::Colour line;                 // outlines, separators, grid
+    juce::Colour line;                 // outlines, separators
+    juce::Colour grid;                 // grid of the display
     juce::Colour text, textDim;
+    juce::Colour textOff;              // text on a control that is switched off
     juce::Colour title;                // "TAMER"
     juce::Colour accent;               // knob arcs, Link slider fill
     juce::Colour accentText;           // small text in the accent colour (Auto Gain readout)
     juce::Colour knobTrack, knobTop, knobBottom, knobRim, knobPointer, knobShadow;
     juce::Colour sliderThumb, sliderThumbRim;
-    juce::Colour buttonOn, buttonOnText, bypassOn;
+    juce::Colour buttonOn, buttonOnText, bypassOn, bypassOnText;
     juce::Colour popupBg, popupHighlight, popupHighlightText, editorBg;
     juce::Colour thresh, threshText;
     juce::Colour reduction, reductionText;
-    juce::Colour curve, sensCurve, spectrumTop, spectrumBottom;
+    juce::Colour curve, sensCurve, spectrumTop, spectrumBottom, spectrumLine;
     juce::Colour nodeRing, nodeOutline;
     juce::Colour readoutBg, readoutLine;
-    juce::Colour meterWell, meterLow, meterHigh, meterClip;
+    juce::Colour meterWell, meterLow, meterHigh;
+    juce::Colour meterClip;            // warnings, and the box around a peak above 0 dB
+    juce::Colour meterClipText;        // the number in that box
     juce::Colour overlayVeil, overlayBox;
     juce::Colour nodes[6];
 
@@ -43,21 +47,28 @@ const char* themeName (ThemeId) noexcept;
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
-/** The saved theme choice, shared by all open editors through juce::SharedResourcePointer.
-    The first editor to open loads the choice; setTheme() applies it to every open editor and saves it
-    (Windows: %APPDATA%\Tamer\Tamer.settings, macOS: ~/Library/Application Support/Tamer/Tamer.settings). */
+/** What is remembered about the window per computer, not per project: the theme and the UI scale. Shared by all open
+    editors through juce::SharedResourcePointer: the first editor to open loads it, a change goes to every open editor and is
+    saved (Windows: %APPDATA%\Tamer\Tamer.settings, macOS: ~/Library/Application Support/Tamer/Tamer.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
 {
 public:
     ThemeManager();
 
     void setTheme (ThemeId);
+    void setScale (float);             // 0.75 .. 2.0
+    float getScale() const noexcept { return scale; }
 
     static ThemeId loadSaved();        // Sakura unless Dark was picked
+    static float loadSavedScale();     // 1.0 unless another scale was picked
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    static void save (const juce::String& key, const juce::var& value);
+
+    float scale = 1.0f;
+
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)
 };
 

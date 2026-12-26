@@ -14,6 +14,7 @@ public:
           bool bipolar = false);
     void resized() override;
     void applyThemeColours();
+    juce::String getDefaultText() const { return param->getText (param->getDefaultValue(), 0); }
 
 private:
     void refreshValue();
@@ -56,6 +57,8 @@ public:
     void trySave (const juce::String& name);   // an existing name is only overwritten when asked a second time
 
 private:
+    static constexpr int kBoxW = 420, kBoxH = 144;
+
     juce::Label title;
     juce::TextEditor nameEditor;
     juce::TextButton saveButton, cancelButton;
@@ -65,7 +68,7 @@ private:
     juce::String confirmedName;
 };
 
-/** Settings (gear) button: opens the theme menu. */
+/** Settings (gear) button: opens the menu with the theme and the UI scale. */
 class GearButton : public juce::Button
 {
 public:
@@ -85,6 +88,9 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
+    /** Everything in the window, laid out at 100 %; the UI scale is a transform on this component. */
+    juce::Component& getContent() noexcept { return content; }
+
     // Gear-button menu. Public so the UI test can build and answer it without opening a window.
     juce::PopupMenu createSettingsMenu() const;
     void settingsMenuChosen (int result);
@@ -94,21 +100,40 @@ public:
 
     /** UI test: one tick of the editor's timer right now (meters, spectrum, sidechain status, preset box). */
     void testTick() { timerCallback(); }
+    /** UI test: the hint bar behaves as if the mouse were over this component. */
+    void testHintFor (juce::Component* c) { testHintTarget = c; }
 
 private:
+    struct Content : public juce::Component
+    {
+        explicit Content (TamerAudioProcessorEditor& e) : editor (e) {}
+        void paint (juce::Graphics& g) override { editor.paintContent (g); }
+        void resized() override { editor.layoutContent(); }
+        TamerAudioProcessorEditor& editor;
+    };
+
     void timerCallback() override;
-    void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme changed (any Tamer window)
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;   // theme or scale changed (any Tamer window)
+    void applyScale (float);
+    void paintContent (juce::Graphics&);
+    void layoutContent();
+    void layoutHeader (juce::Rectangle<int>);
     void applyTheme();
     void applyThemeColours();
     void refreshPresetBox();
     void refreshTargetBox();
-    void layoutHint();
+    void setHints();
+    void refreshHint();
+    juce::String hintFor (juce::Component* under) const;
+    juce::String idleHint() const;             // the mouse is over nothing that has a hint
     void openSaveOverlay();
     void closeSaveOverlay();
 
     TamerAudioProcessor& proc;
     juce::SharedResourcePointer<tamer::ThemeManager> theme;   // before lnf: loads the saved theme first
     tamer::TamerLookAndFeel lnf;
+    Content content { *this };
+    float scale = 1.0f;
 
     GearButton gearButton;
     juce::ComboBox presetBox;
@@ -129,7 +154,7 @@ private:
     SpectrumView spectrum;
     MeterView meters;
 
-    juce::Label stereoLabel, targetLabel, linkLabel, linkValue, latencyLabel, hintLabel;
+    juce::Label stereoLabel, targetLabel, linkLabel, linkValue, latencyLabel, hintLabel, versionLabel;
     juce::ComboBox stereoBox, targetBox;
     juce::Slider linkSlider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoAttachment, targetAttachment;
@@ -145,8 +170,7 @@ private:
     juce::String lastPresetName;
     bool lastPresetModified = false;
     bool showTitle = true;
-
-    juce::TooltipWindow tooltipWindow { this, 600 };
+    juce::Component::SafePointer<juce::Component> testHintTarget;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TamerAudioProcessorEditor)
 };
