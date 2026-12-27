@@ -754,7 +754,7 @@ void TamerAudioProcessorEditor::applyScale (float s)
     int w = juce::jlimit (kMinW, kMaxW, proc.uiWidth), h = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
     auto scaled = [this] (int v) { return juce::roundToInt ((float) v * scale); };
     fittedSize = {};
-    const auto screen = screenArea();
+    const auto screen = screenArea (*this);
     const int roomW = screen.getWidth(), roomH = screen.getHeight() - kHostTitleH;
     if (roomW > 0 && roomH > 0 && (scaled (w) > roomW || scaled (h) > roomH))
     {

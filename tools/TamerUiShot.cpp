@@ -279,7 +279,7 @@ static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& a
         savePng (*w.editor, File (prefix + "_full" + t + "_notsaved.png"));
     }
     {
-        const auto screen = screenArea();
+        const auto screen = screenArea (Component());
         setScreenAreaForTesting ({ 0, 0, 1366, 728 });
         look->setTheme (ThemeId::Sakura);
         look->setScale (2.0f);

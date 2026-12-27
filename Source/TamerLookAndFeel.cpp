@@ -3,6 +3,31 @@
 namespace tamer
 {
 
+juce::FontOptions centredOnCapitals (const juce::FontOptions& options)
+{
+    const juce::Font f (options.withHeight (100.0f));
+    juce::GlyphArrangement letter;
+    letter.addLineOfText (f, "H", 0.0f, 0.0f);
+    juce::Path outline;
+    letter.createPath (outline);
+    // (all in the size of the letters' square; ascent + descent stays, or the letters would change their size)
+    const float square = f.getHeightInPoints(), capital = -outline.getBounds().getY() / square;
+    const float line = (f.getAscentInPoints() + f.getDescentInPoints()) / square;
+    return options.withAscentOverride (0.5f * (line + capital)).withDescentOverride (0.5f * (line - capital));
+}
+
+juce::Font uiFont (float height, bool bold)
+{
+    auto options = [] (float h, bool b) { return juce::FontOptions (uiTypefaceName(), h, b ? juce::Font::bold : juce::Font::plain); };
+   #if JUCE_MAC
+    // Apple SD Gothic Neo keeps its capitals and digits above the middle of the line: in buttons and boxes they sat too high
+    static const juce::FontOptions centred[] { centredOnCapitals (options (100.0f, false)), centredOnCapitals (options (100.0f, true)) };
+    return juce::Font (centred[bold ? 1 : 0].withHeight (height));
+   #else
+    return juce::Font (options (height, bold));
+   #endif
+}
+
 TamerLookAndFeel::TamerLookAndFeel()
 {
     setDefaultSansSerifTypefaceName (uiTypefaceName());

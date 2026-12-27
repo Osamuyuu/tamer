@@ -355,7 +355,7 @@ int main (int mainArgc, char* mainArgv[])
     if (argv.contains ("--editor"))
     {
         // open the plug-in's own editor inside a host window placed off-screen, keep audio running, then close
-        if (auto* ed = inst->createEditorIfNeeded())
+        if (auto* ed = inst->createEditorAndMakeActive())
         {
             auto* win = new DocumentWindow ("Tamer editor test", Colours::black, 0);
             win->setUsingNativeTitleBar (true);
@@ -383,7 +383,7 @@ int main (int mainArgc, char* mainArgv[])
         }
         else
         {
-            say ("editor: createEditorIfNeeded returned null");
+            say ("editor: createEditorAndMakeActive returned null");
         }
     }
 

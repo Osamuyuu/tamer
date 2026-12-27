@@ -17,10 +17,11 @@ inline juce::String uiTypefaceName()
    #endif
 }
 
-inline juce::Font uiFont (float height, bool bold = false)
-{
-    return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
-}
+/** The same font with the middle of its capital letters and digits in the middle of the line. (JUCE centres a line by the
+    font's ascent and descent, and not every font has its letters halfway between them.) The size of the letters stays. */
+juce::FontOptions centredOnCapitals (const juce::FontOptions&);
+
+juce::Font uiFont (float height, bool bold = false);
 
 /** A font by the size its letters have, in px (em). uiFont() takes JUCE's height, ascent + descent: 1.33 em in Malgun Gothic,
     1.2 em in Apple SD Gothic Neo, so the same number would give two sizes. */

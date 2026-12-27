@@ -49,8 +49,9 @@ const char* themeName (ThemeId) noexcept;
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
-/** What a window can take up on the screen the mouse is on (without the taskbar). Empty: not known. */
-juce::Rectangle<int> screenArea();
+/** What there is room for on the window's screen (without the taskbar); before the window shows, on the screen the mouse is on.
+    Empty: not known. */
+juce::Rectangle<int> screenArea (const juce::Component& window);
 void setScreenAreaForTesting (juce::Rectangle<int>);   // empty: the real one again
 
 /** What is remembered about the window per computer, not per project: theme, UI scale and view. Shared by all open

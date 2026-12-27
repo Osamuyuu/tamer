@@ -186,13 +186,15 @@ const Palette& pal() noexcept
     return paletteFor (currentTheme());
 }
 
-juce::Rectangle<int> screenArea()
+juce::Rectangle<int> screenArea (const juce::Component& window)
 {
     if (! screenAreaOverride().isEmpty())
         return screenAreaOverride();
     auto& desktop = juce::Desktop::getInstance();
-    const auto* d = desktop.getDisplays().getDisplayForPoint (desktop.getMainMouseSource().getScreenPosition().roundToInt());
-    return d != nullptr ? d->userArea : juce::Rectangle<int>();
+    const auto& displays = desktop.getDisplays();
+    const auto* d = window.isShowing() ? displays.getDisplayForRect (window.getScreenBounds())
+                                       : displays.getDisplayForPoint (desktop.getMainMouseSource().getScreenPosition());
+    return d != nullptr ? d->userBounds.toNearestInt() : juce::Rectangle<int>();
 }
 
 void setScreenAreaForTesting (juce::Rectangle<int> r)

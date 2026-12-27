@@ -75,7 +75,7 @@ inline void sizeWhenItOpens (Report& r, Rig& rig)
     SharedResourcePointer<ThemeManager> look;
     look->setView (ViewId::Simple);
     look->setScale (1.0f);
-    const auto screen = tamer::screenArea();
+    const auto screen = tamer::screenArea (Component());
     auto open = [] (TamerAudioProcessor& p) { return std::unique_ptr<AudioProcessorEditor> (p.createEditor()); };
 
     auto one = instance (rig);
@@ -669,9 +669,11 @@ inline void wheelAndTouchpad (Report& r, Rig& rig)
 
     // one notch, in one message or in many
     StringArray bad;
-    for (auto& [name, s] : sliders)
+    for (auto& slider : sliders)
         for (const float way : { 1.0f, -1.0f })
         {
+            const String name = slider.first;
+            Slider* const s = slider.second;
             const double from = s->proportionOfLengthToValue (0.4);
             auto turned = [&] (int messages, float units)
             {
@@ -966,6 +968,47 @@ inline void listeningMark (Report& r, Rig& rig)
     look->setTheme (ThemeId::Sakura);
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+/** The middle of a capital letter is the middle of the line: on a Mac, whose font does not have it there. */
+inline void lettersInTheMiddle (Report& r)
+{
+    r.line ("letters in the middle of buttons and boxes:");
+    // where the middle of an "H" lies in a box of 100 x 100, above (-) or below its middle, in sizes of the letters
+    auto middle = [] (const Font& font)
+    {
+        Image img (SoftwareImageType().create (Image::RGB, 100, 100, true));
+        {
+            Graphics g (img);
+            g.setColour (Colours::white);
+            g.setFont (font);
+            g.drawText ("H", Rectangle<int> (0, 0, 100, 100), Justification::centred, false);
+        }
+        const Image::BitmapData d (img, Image::BitmapData::readOnly);
+        int top = 100, bottom = 0;
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 100; ++x)
+                if (d.getPixelColour (x, y).getRed() > 128)
+                {
+                    top = jmin (top, y);
+                    bottom = jmax (bottom, y + 1);
+                }
+        return (0.5f * (float) (top + bottom) - 50.0f) / font.getHeightInPoints();
+    };
+    for (const bool bold : { false, true })
+    {
+        const auto options = FontOptions (tamer::uiTypefaceName(), 80.0f, bold ? Font::bold : Font::plain);
+        const Font plain (options), centred (tamer::centredOnCapitals (options)), used (tamer::uiFont (80.0f, bold));
+        const String tag = String (bold ? "bold" : "plain") + ": ";
+        r.expect (tag + "an H is " + String (middle (centred), 3) + " of its size off the middle (as the font comes: " + String (middle (plain), 3) + ")", std::abs (middle (centred)) < 0.012f);
+        r.expect (tag + "... and as large as before (" + String (centred.getHeightInPoints(), 2) + ", " + String (plain.getHeightInPoints(), 2) + ")", std::abs (centred.getHeightInPoints() - plain.getHeightInPoints()) < 0.01f);
+       #if JUCE_MAC
+        r.expect (tag + "... in the window's font (" + String (middle (used), 3) + ")", std::abs (middle (used)) < 0.012f);
+       #else
+        r.expect (tag + "... the window's font is the system's as it comes", approximatelyEqual (used.getAscent(), plain.getAscent()));
+       #endif
+    }
+}
+
 /** Call it with no window open. Returns how many checks failed. */
 inline int runUse (TamerAudioProcessor& proc, const AudioBuffer<float>& audio, int block)
 {
@@ -987,6 +1030,7 @@ inline int runUse (TamerAudioProcessor& proc, const AudioBuffer<float>& audio, i
     copyAndUndo (r, rig);
     everythingHasAHint (r, rig);
     listeningMark (r, rig);
+    lettersInTheMiddle (r);
     {
         SharedResourcePointer<ThemeManager> look;
         look->setView (ViewId::Simple);
