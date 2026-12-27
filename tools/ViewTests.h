@@ -618,9 +618,10 @@ inline void theSwitch (Report& r, Rig& rig)
     r.expect ("switch: damaged settings file = Simple", ThemeManager::loadSavedView() == ViewId::Simple);
     {
         Window w (rig.proc);
-        r.expect ("switch: ... the window opens in Simple", w.tamed->getView() == ViewId::Simple);
+        r.expect ("switch: ... a window opened now has the view shown last", w.tamed->getView() == ViewId::Full);
+        click (*w.simple);
+        r.expect ("switch: ... and the next choice is saved", ThemeManager::loadSavedView() == ViewId::Simple && file.loadFileAsString().contains ("\"Simple\""));
         click (*w.full);
-        r.expect ("switch: ... and the next choice is saved", ThemeManager::loadSavedView() == ViewId::Full);
     }
     file.replaceWithText (file.loadFileAsString().replace ("\"Full\"", "\"Medium\""));
     r.expect ("switch: a view this version does not know = Simple", ThemeManager::loadSavedView() == ViewId::Simple);

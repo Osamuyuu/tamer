@@ -49,9 +49,14 @@ const char* themeName (ThemeId) noexcept;
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
+/** What a window can take up on the screen the mouse is on (without the taskbar). Empty: not known. */
+juce::Rectangle<int> screenArea();
+void setScreenAreaForTesting (juce::Rectangle<int>);   // empty: the real one again
+
 /** What is remembered about the window per computer, not per project: theme, UI scale and view. Shared by all open
     editors through juce::SharedResourcePointer: the first editor to open loads it, a change goes to every open editor and is
-    saved (Windows: %APPDATA%\Tamer\Tamer.settings, macOS: ~/Library/Application Support/Tamer/Tamer.settings). */
+    saved (Windows: %APPDATA%\Tamer\Tamer.settings, macOS: ~/Library/Application Support/Tamer/Tamer.settings).
+    A file that is there but cannot be read changes nothing: what this process showed last stays. */
 class ThemeManager : public juce::ChangeBroadcaster
 {
 public:
@@ -70,7 +75,7 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
-    static void save (const juce::String& key, const juce::var& value);
+    void save (const juce::String& key, const juce::var& value) const;
 
     float scale = 1.0f;
     ViewId view = ViewId::Simple;

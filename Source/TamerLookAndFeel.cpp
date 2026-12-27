@@ -100,10 +100,18 @@ void TamerLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wi
 }
 
 void TamerLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
-                                         float, float, juce::Slider::SliderStyle, juce::Slider&)
+                                         float, float, juce::Slider::SliderStyle, juce::Slider& s)
 {
     const auto& p = pal();
     const float cy = (float) y + (float) height * 0.5f;
+    if (! s.isEnabled())   // no value to read or to change: only its track and a dim thumb
+    {
+        g.setColour (p.line);
+        g.fillRoundedRectangle ((float) x, cy - 2.5f, (float) width, 5.0f, 2.5f);
+        g.setColour (p.textOff);
+        g.fillEllipse (sliderPos - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+        return;
+    }
     g.setColour (p.knobTrack);
     g.fillRoundedRectangle ((float) x, cy - 2.5f, (float) width, 5.0f, 2.5f);
     g.setColour (p.accent);
@@ -182,7 +190,10 @@ void TamerLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectang
                                        shortcutKeyText, icon, isActive ? textColour : &dim);
 }
 
-juce::Font TamerLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return h > 36 ? pxFont (18.0f, true) : pxFont (14.0f); }
+juce::Font TamerLookAndFeel::getTextButtonFont (juce::TextButton& b, int h)
+{
+    return h > 36 ? pxFont (18.0f, true) : b.getProperties().contains ("bold") ? pxFont (15.0f, true) : pxFont (14.0f);
+}
 juce::Font TamerLookAndFeel::getComboBoxFont (juce::ComboBox&) { return pxFont (14.0f); }
 juce::Font TamerLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font TamerLookAndFeel::getPopupMenuFont() { return pxFont (14.0f); }

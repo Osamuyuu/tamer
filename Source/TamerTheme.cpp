@@ -15,6 +15,16 @@ namespace
         return f;
     }
 
+    // the last scale and view in this process (like gTheme for the theme): they outlive the window
+    std::atomic<float> gScale { 1.0f };
+    std::atomic<int> gView { (int) ViewId::Simple };
+
+    juce::Rectangle<int>& screenAreaOverride()
+    {
+        static juce::Rectangle<int> r;
+        return r;
+    }
+
     juce::PropertiesFile::Options settingsOptions()
     {
         juce::PropertiesFile::Options o;
@@ -60,8 +70,8 @@ namespace
         p.buttonOnText = juce::Colours::white;
         p.bypassOn = c (0xffa83c3c);
         p.bypassOnText = juce::Colours::white;
-        p.listenOn = c (0xfff2a93b);
-        p.listenOnText = c (0xff14171e);
+        p.listenOn = c (0xffb3322a);
+        p.listenOnText = juce::Colours::white;
         p.popupBg = c (0xff151924);
         p.popupHighlight = c (0xff2a3040);
         p.popupHighlightText = juce::Colours::white;
@@ -121,7 +131,7 @@ namespace
         p.buttonOnText = c (0xff4a2633);
         p.bypassOn = c (0xffef8396);   // clearly deeper than the other "on" buttons: bypass must not go unnoticed
         p.bypassOnText = c (0xff4a1428);
-        p.listenOn = c (0xffb03462);
+        p.listenOn = c (0xffc22c4a);
         p.listenOnText = juce::Colours::white;
         p.popupBg = c (0xfffff7fa);
         p.popupHighlight = c (0xfff9d6e2);
@@ -176,6 +186,20 @@ const Palette& pal() noexcept
     return paletteFor (currentTheme());
 }
 
+juce::Rectangle<int> screenArea()
+{
+    if (! screenAreaOverride().isEmpty())
+        return screenAreaOverride();
+    auto& desktop = juce::Desktop::getInstance();
+    const auto* d = desktop.getDisplays().getDisplayForPoint (desktop.getMainMouseSource().getScreenPosition().roundToInt());
+    return d != nullptr ? d->userArea : juce::Rectangle<int>();
+}
+
+void setScreenAreaForTesting (juce::Rectangle<int> r)
+{
+    screenAreaOverride() = r;
+}
+
 //==============================================================================
 juce::File ThemeManager::getSettingsFile()
 {
@@ -219,14 +243,26 @@ ViewId ThemeManager::loadSavedView()
 
 ThemeManager::ThemeManager()
 {
-    gTheme = (int) loadSaved();
-    scale = loadSavedScale();
-    view = loadSavedView();
+    if (juce::PropertiesFile (getSettingsFile(), settingsOptions()).isValidFile())   // (no file: that is the defaults)
+    {
+        gTheme = (int) loadSaved();
+        gScale = loadSavedScale();
+        gView = (int) loadSavedView();
+    }
+    scale = gScale;
+    view = (ViewId) gView.load();
 }
 
-void ThemeManager::save (const juce::String& key, const juce::var& value)
+// Only what was changed: another DAW may have changed the rest. A file that could not be read is written anew, with all of it.
+void ThemeManager::save (const juce::String& key, const juce::var& value) const
 {
     juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+    if (! props.isValidFile())
+    {
+        props.setValue ("theme", themeName (currentTheme()));
+        props.setValue ("scale", scale);
+        props.setValue ("view", view == ViewId::Full ? "Full" : "Simple");
+    }
     props.setValue (key, value);
     props.saveIfNeeded();
 }
@@ -241,6 +277,7 @@ void ThemeManager::setTheme (ThemeId id)
 void ThemeManager::setScale (float s)
 {
     scale = juce::jlimit (0.75f, 2.0f, s);
+    gScale = scale;
     save ("scale", scale);
     sendSynchronousChangeMessage();
 }
@@ -248,6 +285,7 @@ void ThemeManager::setScale (float s)
 void ThemeManager::setView (ViewId v)
 {
     view = v;
+    gView = (int) v;
     save ("view", v == ViewId::Full ? "Full" : "Simple");
     sendSynchronousChangeMessage();
 }
