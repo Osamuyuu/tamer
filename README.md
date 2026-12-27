@@ -19,12 +19,13 @@
 
 ## 이렇게 쓰세요
 
-1. 트랙에 걸고 재생합니다. 그래프 위 큰 글자(`지금 최대 -6.0 dB · 10.4 kHz`)가 지금 가장 많이 깎는 양과 그 주파수입니다.
+1. 트랙에 걸고 재생합니다. 그래프 위 큰 글자(`지금 최대 -6.0 dB · 10.4 kHz`)가 최근 1.5초 동안 가장 많이 깎은 양과 그 주파수입니다.
 2. **Delta**를 켜고 깎아 낸 소리만 들어 봅니다. 치찰음과 울림만 들리면 잘 잡은 것입니다. 말소리까지 들리면
    **Sensitivity**를 내리고, 거슬리는 소리가 남아 있으면 올립니다. 다 들었으면 Delta를 끕니다.
 3. **Depth**로 깎는 양을 정하고, **Bypass**를 켰다 껐다 하면서 원음과 비교합니다.
 
-컨트롤에 마우스를 올리면 창 맨 아래 줄에 설명이 나옵니다. Dark 테마와 화면 배율(75~200 %)은 오른쪽 위 톱니바퀴에 있습니다.
+컨트롤에 마우스를 올리면 창 맨 아래 줄에 설명이 나옵니다. Shift(또는 Ctrl, Mac은 Cmd)를 누른 채 끌면 10분의 1씩 미세하게 움직입니다.
+Dark 테마와 화면 배율(75~200 %)은 오른쪽 위 톱니바퀴에 있습니다.
 
 ![Tamer, Simple 화면, Dark 테마](docs/screenshot_simple_dark.png)
 
@@ -76,13 +77,15 @@ so by default it leaves the voice's fundamental and first formant alone.
 | Sidechain | external detection input (mono or stereo): the sidechain decides where to cut, the cuts apply to the track; Listen monitors the sidechain |
 | Delta / Bypass | listen to what is removed / latency-compensated bypass |
 | Band Listen | hold Alt (Option on a Mac) and press in the graph: only the band under the mouse is heard while the button is down (drag = frequency, wheel = width); with Delta on, only what is removed in that band. A monitor state, not a parameter |
-| GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` above the graph shows the largest one; click the number to reset (Full; Simple shows the largest cut of the last second instead) |
-| Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image) |
+| GR peak hold | a thin line keeps the largest cut per frequency, `Max -x.x dB @ f` above the graph shows the largest one; click the number to reset (Full; Simple shows the largest cut of the last 1.5 s instead) |
+| Stereo | L/R or Mid/Side, Link 0–100 % (100 % keeps the stereo / binaural image); on a mono track these and Process are switched off |
 | Process | which channel of a stereo track is cut: Both (default), or only Left / Right (L/R mode) or only Mid / Side (Mid/Side mode); the other channel passes uncut (Output and Auto Gain still apply to both) |
 | Band-limited sources | where a file ends at a steep edge below about 19 kHz (MP3 / AAC at 16–18 kHz, 22–32 kHz sample rates) the half octave under the edge is cut by the full Depth all the time; move the High Cut node of the Amount curve half an octave below the edge |
-| A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`); A/B and presets leave Bypass, Delta, Auto Gain and the sidechain switches as they are |
+| A/B, Undo/Redo, presets | 7 factory presets + user presets (`Documents/Tamer/Presets`); A/B and presets leave Bypass, Delta, Auto Gain and the sidechain switches as they are; each slot keeps the name of its preset, and Undo of a preset load brings the previous name back |
+| Fine movement | hold Shift, Ctrl or Cmd while you drag or turn the wheel: a tenth of the way, on knobs, Link, the nodes and the threshold line (on a Mac Ctrl + click on a node opens its menu) |
+| Meters | IN / OUT: the highest peak of the last 1.5 s; the number turns red when it reaches 0 dBFS |
 | Simple / Full | the switch left of the gear button: only what one needs, large and with a few words on each control (the default), or every control. `Full (3)`: three settings that only Full shows differ from their defaults and have an effect now |
-| Themes, UI scale | Sakura (white & pink, the default) or Dark, and 75 / 100 / 125 / 150 / 200 %, from the gear button |
+| Themes, UI scale | Sakura (white & pink, the default) or Dark, and 75 / 100 / 125 / 150 / 200 %, from the gear button. A window that would be larger than the screen opens smaller; the size and scale you chose stay stored |
 | Hints | the line at the bottom of the window says what the mouse is over (Korean) |
 | Remembered | view, theme and UI scale are kept per computer, not per project, and apply to every open Tamer window at once |
 
@@ -110,26 +113,57 @@ CI builds the plug-in on macOS and Windows and checks that the real VST3 and AU,
 output the same audio as the reference model (`tests/ci_parity.py`, synthetic signals, 44.1 to 192 kHz),
 that the same offline render twice gives the same file, that bad input samples (NaN / Inf) leave nothing
 behind, and that a state saved by 1.3.2 still loads; `tools/TamerUiShot.cpp` drives the real editor
-(undo, A/B, presets, Band Listen, menus, keyboard, window sizes, both views, size and contrast of every text);
+(undo, A/B, presets, Band Listen, menus, keyboard, drags, wheels, meters, window sizes, both views, size and contrast of every text);
 plus `auval` on macOS. On Windows also
 `tests/win_starve.py` (starting and removing the plug-in on a CPU that is kept busy) and `tests/check_install_bat.py`
 (the installer scripts, on copies that install into a temp folder).
 
 ## Changes in 1.5.0
 
-The sound, the parameters and what a project saves are those of 1.4.1.
+The sound and the parameters are those of 1.4.1. A project saves one thing more, the preset's name for each A/B slot, which
+1.4.1 ignores.
+
+The window:
 
 - **Simple view**, the one the window opens in the first time: Depth, Sensitivity, Mix, Output, Auto Gain, Delta, Bypass and
   the graph, large and with a few plain words. The switch `Simple | Full` changes nothing but the view; Full is the window as it was.
 - Simple does not keep quiet about the rest: `Full (3)` counts the settings that only Full shows, and while Delta or the
   sidechain is what one hears, a lit `LISTEN` sign says so and ends it with a click.
-- In Simple the largest cut of the last second stands in large type above the graph.
+- In Simple the largest cut of the last 1.5 s stands in large type above the graph.
 - **Everything is larger and has more contrast**, in both views and both themes: letters of at least 14 px (the smallest were
   8 px), with at least 4.5 : 1 against what is behind them (4 : 1 where something is switched off), curves of 2 px. Numbers no
   longer stand under curves or handles.
-- UI scale 75 to 200 % from the gear button.
+- UI scale 75 to 200 % from the gear button. A window larger than the screen opens smaller.
 - A hint line at the bottom of the window takes the place of the tooltips.
-- `tools/ViewTests.h` measures sizes, contrast and overlaps in the drawn window, at every UI scale and seven window sizes.
+- Shift, Ctrl or Cmd make every movement a tenth as large: knobs, Link, nodes, the threshold line, the wheel.
+- `tools/ViewTests.h` measures sizes, contrast and overlaps in the drawn window, at every UI scale and seven window sizes;
+  `tools/UseTests.h` uses it: drags, wheels, buttons, meters, hints.
+
+Fixed:
+
+- The window always opened at its smallest size, and that size replaced the one saved in the project.
+- A node at the edge of the graph jumped when it was touched (16 kHz to 14.1 kHz), and a node or the threshold line taken a
+  little beside its middle jumped there. A drag now starts from where things are.
+- Wheels and touchpads that send many small messages turned a knob much too far (a notch in 120 parts: Sensitivity 12 instead of
+  3.5 %), and the glide after the fingers had left turned it on. A run of wheel steps is one step for Undo now, and a pause of
+  0.7 s ends it; for the width of a node any later turn was undone with the first. The wheel does nothing to what is being dragged.
+- A double-click with the right or middle button added a node; both buttons also turned knobs and pressed buttons.
+- Saving a preset that could not be saved said nothing. Now it says why.
+- The IN / OUT numbers started again from the current level every 1.5 s, so a peak could be gone after a moment; now they show the
+  highest of the last 1.5 s. At exactly 0 dBFS they stayed as they were instead of turning red.
+- With a host that delivers audio in portions of more than 0.25 s the meters and the spectrum fell between the portions.
+- A connected sidechain was "not connected" until the first playback. Near 0 dB the threshold's label could not be read. On a mono
+  track Stereo and Link looked usable.
+- A settings file that could not be read for a moment set theme and UI scale back.
+- Two presets in A and B showed one name, that of the last one loaded. Undo of a preset load brought the values back but not the
+  name, and after Undo or an A/B switch the `*` for "changed" could stay without a change. Copy with A and B already equal left an
+  Undo step that undid nothing.
+- Typed values: `0,125` was read as 125, `1/3` as 13 and `12k5` as 125 kHz. The first number counts, and a comma is a decimal
+  comma (`1,200` in a frequency is still 1200 Hz).
+- Hosts that list programs showed an empty name (now "Default").
+- `설치.bat` / `제거.bat`: from folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path,
+  `( , ; =` in a path without a blank, `@` in one with a blank) the scripts say so before the prompt, and what to do, instead of
+  "in use". A path that is too long to copy from is refused before the installed version is touched.
 
 ## Changes in 1.4.1
 
