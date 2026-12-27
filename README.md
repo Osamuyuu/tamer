@@ -128,7 +128,7 @@ The window:
 - **Simple view**, the one the window opens in the first time: Depth, Sensitivity, Mix, Output, Auto Gain, Delta, Bypass and
   the graph, large and with a few plain words. The switch `Simple | Full` changes nothing but the view; Full is the window as it was.
 - Simple does not keep quiet about the rest: `Full (3)` counts the settings that only Full shows, and while Delta or the
-  sidechain is what one hears, a lit `LISTEN` sign says so and ends it with a click.
+  sidechain is what one hears, a red `LISTEN` sign says so and ends it with a click.
 - In Simple the largest cut of the last 1.5 s stands in large type above the graph.
 - **Everything is larger and has more contrast**, in both views and both themes: letters of at least 14 px (the smallest were
   8 px), with at least 4.5 : 1 against what is behind them (4 : 1 where something is switched off), curves of 2 px. Numbers no
@@ -154,7 +154,7 @@ Fixed:
 - With a host that delivers audio in portions of more than 0.25 s the meters and the spectrum fell between the portions.
 - A connected sidechain was "not connected" until the first playback. Near 0 dB the threshold's label could not be read. On a mono
   track Stereo and Link looked usable.
-- A settings file that could not be read for a moment set theme and UI scale back.
+- A settings file that could not be read for a moment set the theme back to Sakura.
 - Two presets in A and B showed one name, that of the last one loaded. Undo of a preset load brought the values back but not the
   name, and after Undo or an A/B switch the `*` for "changed" could stay without a change. Copy with A and B already equal left an
   Undo step that undid nothing.
