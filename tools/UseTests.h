@@ -114,6 +114,25 @@ inline void sizeWhenItOpens (Report& r, Rig& rig)
     auto two = instance (rig);
     two->setStateInformation (project.getData(), (int) project.getSize());
     r.expect ("size: ... and in a project that is saved and loaded (" + sizeOf (*open (*two)) + ")", sizeOf (*open (*two)) == "1500 x 860");
+    // what 1.4.1 saved: 900 x 560 nearly always, whatever the window had been pulled to
+    struct Access : AudioProcessor { using AudioProcessor::getXmlFromBinary; using AudioProcessor::copyXmlToBinary; };
+    auto saved = [&] (int w, int h, bool by141)
+    {
+        two->uiWidth = w;
+        two->uiHeight = h;
+        MemoryBlock state;
+        two->getStateInformation (state);
+        auto xml = Access::getXmlFromBinary (state.getData(), (int) state.getSize());
+        if (by141)
+            xml->removeAttribute ("uiKept");
+        Access::copyXmlToBinary (*xml, state);
+        auto three = instance (rig);
+        three->setStateInformation (state.getData(), (int) state.getSize());
+        return sizeOf (*open (*three));
+    };
+    r.expect ("size: a project of 1.4.1 with the smallest size, which it gave every window, opens with the usual one (" + saved (900, 560, true) + ")", saved (900, 560, true) == "1120 x 680");
+    r.expect ("size: ... another size saved by it is kept (" + saved (1300, 700, true) + ")", saved (1300, 700, true) == "1300 x 700");
+    r.expect ("size: ... and the smallest one chosen in this version (" + saved (900, 560, false) + ")", saved (900, 560, false) == "900 x 560");
 
     // screens with less room: the window gets smaller, then the scale, and what was chosen stays
     struct Screen { int w, h; float scale; const char* want; };

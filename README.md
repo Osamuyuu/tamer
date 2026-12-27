@@ -141,7 +141,8 @@ The window:
 
 Fixed:
 
-- The window always opened at its smallest size, and that size replaced the one saved in the project.
+- The window always opened at its smallest size, and that size replaced the one saved in the project. Projects that carry it
+  open at the usual size now.
 - A node at the edge of the graph jumped when it was touched (16 kHz to 14.1 kHz), and a node or the threshold line taken a
   little beside its middle jumped there. A drag now starts from where things are.
 - Wheels and touchpads that send many small messages turned a knob much too far (a notch in 120 parts: Sensitivity 12 instead of

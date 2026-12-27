@@ -526,6 +526,7 @@ void TamerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setAttribute ("presetName", presets.getCurrentName());
     root.setAttribute ("uiW", uiWidth);
     root.setAttribute ("uiH", uiHeight);
+    root.setAttribute ("uiKept", 1);      // (the size is one the window was given, see setStateInformation)
     root.setAttribute ("uiCurve", uiCurveMode);
     root.setAttribute ("presetModified", presets.isModified() ? 1 : 0);
     root.setAttribute ("presetUser", presets.isCurrentUser() ? 1 : 0);
@@ -582,8 +583,10 @@ void TamerAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         undoManager.clearUndoHistory();   // the steps belonged to the settings that were just replaced
 
         presets.setCurrent (savedPreset (*xml, presets, presets.currentValues()));
-        uiWidth = xml->getIntAttribute ("uiW", uiWidth);
-        uiHeight = xml->getIntAttribute ("uiH", uiHeight);
+        // up to 1.4.1 every window went to its smallest size by itself and that size was saved: nobody chose it
+        const bool shrunk = ! xml->hasAttribute ("uiKept") && xml->getIntAttribute ("uiW") == 900 && xml->getIntAttribute ("uiH") == 560;
+        uiWidth = shrunk ? 1120 : xml->getIntAttribute ("uiW", uiWidth);
+        uiHeight = shrunk ? 680 : xml->getIntAttribute ("uiH", uiHeight);
         uiCurveMode = juce::jlimit (0, 1, xml->getIntAttribute ("uiCurve", 0));
 
         const juce::ScopedLock sl (abLock);
