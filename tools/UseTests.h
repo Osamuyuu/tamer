@@ -1114,34 +1114,44 @@ inline void listeningMark (Report& r, Rig& rig)
 inline void lettersInTheMiddle (Report& r)
 {
     r.line ("letters in the middle of buttons and boxes:");
-    // where the middle of an "H" lies in a box of 100 x 100, above (-) or below its middle, in sizes of the letters
-    auto middle = [] (const Font& font)
+    // where the middle of an "H" lies in a box, above (-) or below its middle, in sizes of the letters. (A large box: JUCE
+    // puts a line on a whole pixel.) raised: the letter is drawn that much higher than the font has it.
+    static constexpr int box = 400;
+    auto middle = [] (const Font& font, float raised = 0.0f)
     {
-        Image img (SoftwareImageType().create (Image::RGB, 100, 100, true));
+        Image img (SoftwareImageType().create (Image::RGB, box, box, true));
         {
             Graphics g (img);
             g.setColour (Colours::white);
             g.setFont (font);
-            g.drawText ("H", Rectangle<int> (0, 0, 100, 100), Justification::centred, false);
+            g.addTransform (AffineTransform::translation (0.0f, -raised * font.getHeightInPoints()));
+            g.drawText ("H", img.getBounds(), Justification::centred, false);
         }
         const Image::BitmapData d (img, Image::BitmapData::readOnly);
-        int top = 100, bottom = 0;
-        for (int y = 0; y < 100; ++y)
-            for (int x = 0; x < 100; ++x)
+        int top = box, bottom = 0;
+        for (int y = 0; y < box; ++y)
+            for (int x = 0; x < box; ++x)
                 if (d.getPixelColour (x, y).getRed() > 128)
                 {
                     top = jmin (top, y);
                     bottom = jmax (bottom, y + 1);
                 }
-        return (0.5f * (float) (top + bottom) - 50.0f) / font.getHeightInPoints();
+        return 0.5f * (float) (top + bottom - box) / font.getHeightInPoints();
     };
     for (const bool bold : { false, true })
     {
-        const auto options = FontOptions (tamer::uiTypefaceName(), 80.0f, bold ? Font::bold : Font::plain);
-        const Font plain (options), centred (tamer::centredOnCapitals (options)), used (tamer::uiFont (80.0f, bold));
+        const auto options = FontOptions (tamer::uiTypefaceName(), 0.8f * box, bold ? Font::bold : Font::plain);
+        const auto capital = tamer::capitalOf (options);
+        const Font plain (options), centred (tamer::centredOnCapitals (options, capital)), used (tamer::uiFont (0.8f * box, bold));
         const String tag = String (bold ? "bold" : "plain") + ": ";
         r.expect (tag + "an H is " + String (middle (centred), 3) + " of its size off the middle (as the font comes: " + String (middle (plain), 3) + ")", std::abs (middle (centred)) < 0.012f);
         r.expect (tag + "... and as large as before (" + String (centred.getHeightInPoints(), 2) + ", " + String (plain.getHeightInPoints(), 2) + ")", std::abs (centred.getHeightInPoints() - plain.getHeightInPoints()) < 0.01f);
+        // the font of a Mac has its capitals about 0.04 above the baseline
+        for (const float raised : { 0.04f, -0.04f })
+        {
+            const float off = middle (Font (tamer::centredOnCapitals (options, capital.translated (0.0f, -raised))), raised);
+            r.expect (tag + "... an H that stands " + String (raised, 2) + " above the baseline: " + String (off, 3), std::abs (off) < 0.012f);
+        }
        #if JUCE_MAC
         r.expect (tag + "... in the window's font (" + String (middle (used), 3) + ")", std::abs (middle (used)) < 0.012f);
        #else

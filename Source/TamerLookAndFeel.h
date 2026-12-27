@@ -19,7 +19,9 @@ inline juce::String uiTypefaceName()
 
 /** The same font with the middle of its capital letters and digits in the middle of the line. (JUCE centres a line by the
     font's ascent and descent, and not every font has its letters halfway between them.) The size of the letters stays. */
-juce::FontOptions centredOnCapitals (const juce::FontOptions&);
+juce::FontOptions centredOnCapitals (const juce::FontOptions&, juce::Rectangle<float> capital);
+/** Where a font draws an H, in the size of its letters: the baseline is 0, above it is negative. */
+juce::Rectangle<float> capitalOf (const juce::FontOptions&);
 
 juce::Font uiFont (float height, bool bold = false);
 
