@@ -152,9 +152,10 @@ Fixed:
 - The IN / OUT numbers started again from the current level every 1.5 s, so a peak could be gone after a moment; now they show the
   highest of the last 1.5 s. At exactly 0 dBFS they stayed as they were instead of turning red.
 - With a host that delivers audio in portions of more than 0.25 s the meters and the spectrum fell between the portions.
+- After one broken sample, far above any sound, the IN / OUT bars stood at the top for seconds.
 - A connected sidechain was "not connected" until the first playback. Near 0 dB the threshold's label could not be read. On a mono
   track Stereo and Link looked usable.
-- A settings file that could not be read for a moment set the theme back to Sakura.
+- A settings file that another program held for a moment set the theme back to Sakura. It is read again a second later now.
 - Two presets in A and B showed one name, that of the last one loaded. Undo of a preset load brought the values back but not the
   name, and after Undo or an A/B switch the `*` for "changed" could stay without a change. Copy with A and B already equal left an
   Undo step that undid nothing.
