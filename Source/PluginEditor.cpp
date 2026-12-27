@@ -14,6 +14,8 @@ namespace
     constexpr int kHeaderH = 42, kKnobRowH = 132, kBarH = 36, kHintH = 30;
     constexpr float kTextPx = 14.0f, kHintPx = 15.0f;   // (text sizes: see pxFont)
     constexpr float kLargeValuePx = 21.0f, kLargeNamePx = 19.0f, kCaptionPx = 15.5f;   // Simple view
+    constexpr float kMarkPx = 15.0f;                    // "LISTEN: DELTA", bold
+    constexpr int kHostTitleH = 80;                     // what the DAW puts above the window: its title bar and its own controls
 
     juce::Font titleFont() { return pxFont (17.0f, true); }
 
@@ -22,17 +24,112 @@ namespace
 }
 
 //==============================================================================
-Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, const juce::String& title,
-            bool bipolar)
+FineSlider::FineSlider (TamerAudioProcessor& p) : proc (p)
 {
-    param = state.getParameter (paramID);
+    // not JUCE's own Ctrl + drag: it hides the mouse and puts it back somewhere else
+    setVelocityModeParameters (1.0, 1, 0.0, false);
+}
+
+void FineSlider::mouseDown (const juce::MouseEvent& e)
+{
+    held = isEnabled() && ! isOtherButton (e.mods);
+    if (! held)
+        return;
+    lastPos = fedPos = e.position;
+    if (isHorizontal() && isFine (e.mods))
+        fedPos.x = getPositionOfValue (getValue());   // the thumb does not go to the pointer first
+    downPos = fedPos;
+    downProportion = valueToProportionOfLength (getValue());
+    juce::Slider::mouseDown (e.withNewPosition (fedPos));
+}
+
+// juce::Slider works the value out from the pointer's position. It is given one that follows the mouse, by a tenth of each
+// movement while Shift, Ctrl or Cmd is held: pressing the key or letting it go in the middle of a drag changes the speed
+// from there on, and nothing jumps. What went past the end stop is dropped before a fine movement: at a tenth of the speed
+// the way back over it would be ten times as long.
+void FineSlider::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! held)
+        return;
+    const auto step = e.position - lastPos;
+    lastPos = e.position;
+    if (isFine (e.mods))
+    {
+        if (isHorizontal())
+        {
+            fedPos.x = juce::jlimit (getPositionOfValue (getMinimum()), getPositionOfValue (getMaximum()), fedPos.x);
+        }
+        else
+        {
+            const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
+            fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
+        }
+        fedPos += step * kFineFactor;
+    }
+    else
+    {
+        fedPos += step;
+    }
+    juce::Slider::mouseDrag (e.withNewPosition (fedPos));
+}
+
+void FineSlider::mouseUp (const juce::MouseEvent& e)
+{
+    if (held)
+        juce::Slider::mouseUp (e);
+    held = false;
+}
+
+void FineSlider::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! isOtherButton (e.mods))
+        juce::Slider::mouseDoubleClick (e);
+}
+
+void FineSlider::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (! isEnabled() || held || e.mods.isAnyMouseButtonDown())
+        return;   // one thing at a time
+    // (a Mac turns the wheel sideways while Shift is held)
+    const float notches = wheelNotches (w, std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY)
+                              * (isFine (e.mods) ? kFineFactor : 1.0f);
+    if (notches == 0.0f)
+        return;
+
+    const double now = uiNowMs();
+    if (now - wheelMs >= kWheelPauseMs)
+        wheelSerial = -1;
+    // what is less than a step of the value is kept for the next message
+    if (now - wheelMs >= kWheelPauseMs || getValue() != wheelValue)
+        wheelPos = valueToProportionOfLength (getValue());
+    wheelMs = now;
+    constexpr double perNotch = 0.15 * 0.5 * 120.0 / 256.0;   // of the way from one end to the other, as juce::Slider has it
+    wheelPos = juce::jlimit (0.0, 1.0, wheelPos + perNotch * notches);
+    const double target = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelPos));
+    if (target != getValue())
+    {
+        // a turn of the wheel has no mouse-down: it starts its own undo step, and what follows without a pause joins it
+        const juce::ScopedValueSetter<bool> join (proc.joinUndoStep, wheelSerial == proc.getUndoSerial());
+        {
+            ScopedDragNotification one (*this);
+            setValue (target, juce::sendNotificationSync);
+        }
+        wheelSerial = proc.getUndoSerial();
+    }
+    wheelValue = getValue();
+}
+
+//==============================================================================
+Knob::Knob (TamerAudioProcessor& p, const juce::String& paramID, const juce::String& title, bool bipolar)
+    : param (p.apvts.getParameter (paramID)), slider (p)
+{
 
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
     slider.getProperties().set ("bipolar", bipolar);
     addAndMakeVisible (slider);
-    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, paramID, slider);
+    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, paramID, slider);
     slider.setDoubleClickReturnValue (true, param->convertFrom0to1 (param->getDefaultValue()));
     slider.onValueChange = [this] { refreshValue(); };
 
@@ -137,9 +234,8 @@ void MeterView::tick()
     const auto blocks = proc.blockCount.load();
     const bool fresh = blocks != lastBlocks;
     lastBlocks = blocks;
-    if (fresh)
-        lastFreshMs = now;
-    else if (now - lastFreshMs < 250.0)
+    waiting = bursts.between (now, fresh);
+    if (waiting)
         return;
     const float dt = lastUpdateMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastUpdateMs) / 1000.0) : 0.0f;
     lastUpdateMs = now;
@@ -150,11 +246,10 @@ void MeterView::tick()
     {
         const float db = juce::Decibels::gainToDecibels (v[i], -100.0f);
         level[i] = juce::jmax (db, level[i] - 24.0f * dt);
-        if (db >= hold[i] || now > holdUntil[i])
-        {
-            hold[i] = juce::jmax (db, level[i]);
-            holdUntil[i] = now + 1500.0;
-        }
+        if (fresh)
+            peaks[i].add (now, db);
+        const auto* peak = peaks[i].get (now);
+        hold[i] = peak != nullptr ? peak->value : -100.0f;
     }
     repaint();
 }
@@ -193,12 +288,13 @@ void MeterView::paint (juce::Graphics& g)
             hmax = juce::jmax (hmax, hold[idx]);
         }
         const auto numberBox = juce::Rectangle<float> (col.getX() - 3.0f, header.getY(), col.getWidth() + 6.0f, rowH);
-        if (hmax > 0.0f)   // above 0 dB: impossible to overlook
+        const bool over = hmax >= 0.0f;   // 0 dBFS reached: impossible to overlook
+        if (over)
         {
             g.setColour (p.meterClip);
             g.fillRoundedRectangle (numberBox, 3.0f);
         }
-        g.setColour (hmax > 0.0f ? p.meterClipText : p.text);
+        g.setColour (over ? p.meterClipText : p.text);
         g.drawText (hmax <= -99.0f ? juce::String ("-inf") : fixedText (hmax, 1), numberBox, juce::Justification::centred, false);
         g.setColour (p.textDim);
         g.drawText (grp == 0 ? "IN" : "OUT", numberBox.translated (0.0f, rowH), juce::Justification::centred, false);
@@ -209,7 +305,7 @@ void MeterView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-SaveOverlay::SaveOverlay (std::function<void (const juce::String&)> onSave, std::function<void()> onCancel,
+SaveOverlay::SaveOverlay (std::function<juce::String (const juce::String&)> onSave, std::function<void()> onCancel,
                           std::function<bool (const juce::String&)> nameExists)
     : save (std::move (onSave)), cancel (std::move (onCancel)), exists (std::move (nameExists))
 {
@@ -229,6 +325,9 @@ SaveOverlay::SaveOverlay (std::function<void (const juce::String&)> onSave, std:
     cancelButton.onClick = [this] { cancel(); };
     addAndMakeVisible (saveButton);
     addAndMakeVisible (cancelButton);
+    setHint (*this, ko (u8"프리셋 이름을 쓰고 Enter 또는 저장. 이름은 프리셋 목록의 구분선 아래에 나옵니다"));
+    setHint (saveButton, ko (u8"저장 — 지금 설정을 이 이름으로 저장 (Enter와 같음)"));
+    setHint (cancelButton, ko (u8"취소 — 저장하지 않고 닫기 (Esc와 같음)"));
 }
 
 void SaveOverlay::trySave (const juce::String& name)
@@ -239,7 +338,8 @@ void SaveOverlay::trySave (const juce::String& name)
         title.setText (ko (u8"같은 이름이 있음. 저장을 한 번 더 누르면 덮어씀"), juce::dontSendNotification);
         return;
     }
-    save (name);
+    if (const auto why = save (name); why.isNotEmpty())
+        title.setText (why, juce::dontSendNotification);
 }
 
 void SaveOverlay::paint (juce::Graphics& g)
@@ -309,7 +409,7 @@ void SaveOverlay::focus()
 
 //==============================================================================
 TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
-    : AudioProcessorEditor (p), proc (p), spectrum (p), meters (p)
+    : AudioProcessorEditor (p), proc (p), spectrum (p), meters (p), linkSlider (p)
 {
     setLookAndFeel (&lnf);
     addAndMakeVisible (content);
@@ -339,14 +439,14 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     prevButton.onClick = [this] { proc.presets.step (-1); };
     nextButton.onClick = [this] { proc.presets.step (+1); };
     saveButton.onClick = [this] { openSaveOverlay(); };
-    undoButton.onClick = [this] { proc.undoManager.undo(); };
-    redoButton.onClick = [this] { proc.undoManager.redo(); };
+    undoButton.onClick = [this] { proc.undoManager.undo(); refreshUndoButtons(); };
+    redoButton.onClick = [this] { proc.undoManager.redo(); refreshUndoButtons(); };
 
     aButton.setClickingTogglesState (false);
     bButton.setClickingTogglesState (false);
-    aButton.onClick = [this] { proc.selectSlot (0); };
-    bButton.onClick = [this] { proc.selectSlot (1); };
-    copyButton.onClick = [this] { proc.copyActiveToOther(); };
+    aButton.onClick = [this] { proc.selectSlot (0); refreshUndoButtons(); };
+    bButton.onClick = [this] { proc.selectSlot (1); refreshUndoButtons(); };
+    copyButton.onClick = [this] { proc.copyActiveToOther(); refreshUndoButtons(); };
 
     deltaButton.setClickingTogglesState (true);
     bypassButton.setClickingTogglesState (true);
@@ -372,7 +472,7 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     };
     for (auto& d : defs)
     {
-        knobs.push_back (std::make_unique<Knob> (proc.apvts, *d.id, d.name, d.bipolar));
+        knobs.push_back (std::make_unique<Knob> (proc, *d.id, d.name, d.bipolar));
         content.addAndMakeVisible (*knobs.back());
     }
 
@@ -403,6 +503,7 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
         p->setValueNotifyingHost (0.0f);
         p->endChangeGesture();
     };
+    listenMark.getProperties().set ("bold", true);   // (the look-and-feel reads it)
     content.addChildComponent (listenMark);
 
     // bottom bar
@@ -418,7 +519,6 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
     targetBox.addItemList ({ "Both", "Left", "Right" }, 1);
     content.addAndMakeVisible (targetBox);
     targetAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, pid::target, targetBox);
-    refreshTargetBox();
 
     linkLabel.setText ("Link", juce::dontSendNotification);
     content.addAndMakeVisible (linkLabel);
@@ -458,6 +558,7 @@ TamerAudioProcessorEditor::TamerAudioProcessorEditor (TamerAudioProcessor& p)
         content.addAndMakeVisible (*l);
     }
     setHints();
+    refreshChannelControls();
 
     applyThemeColours();
     theme->addChangeListener (this);
@@ -508,7 +609,7 @@ TamerAudioProcessorEditor::~TamerAudioProcessorEditor()
 void TamerAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     applyTheme();
-    if (theme->getScale() != scale)
+    if (theme->getScale() != chosenScale)
         applyScale (theme->getScale());
     applyView (theme->getView());
 }
@@ -629,7 +730,7 @@ void TamerAudioProcessorEditor::refreshListenMark()
         if (text != listenMark.getButtonText())
         {
             listenMark.setButtonText (text);
-            listenMark.setSize (textWidth (pxFont (kTextPx), text) + 30, 30);
+            listenMark.setSize (textWidth (pxFont (kMarkPx, true), text) + 30, 30);
             setHint (listenMark, ko (sc ? u8"사이드체인으로 들어온 소리를 듣는 중입니다. 누르면 이 트랙의 소리로 돌아갑니다"
                                         : u8"깎아 낸 소리만 듣는 중입니다. 누르면 원래대로 돌아갑니다"));
         }
@@ -643,12 +744,32 @@ void TamerAudioProcessorEditor::refreshListenMark()
     listenMark.setVisible (shown);
 }
 
-// The window grows or shrinks with the scale; what the session stores is its size at 100 %.
+// The window grows or shrinks with the scale; what the session stores is its size at 100 %. It never comes up larger than
+// the screen has room for: first its size gives way, then the scale. What was chosen stays, for a larger screen.
 void TamerAudioProcessorEditor::applyScale (float s)
 {
+    const juce::ScopedValueSetter<bool> sizing (settingSize, true);
+    chosenScale = s;
     scale = juce::jlimit (0.75f, 2.0f, s);
-    const int w = juce::jlimit (kMinW, kMaxW, proc.uiWidth), h = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
+    int w = juce::jlimit (kMinW, kMaxW, proc.uiWidth), h = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
     auto scaled = [this] (int v) { return juce::roundToInt ((float) v * scale); };
+    fittedSize = {};
+    const auto screen = screenArea();
+    const int roomW = screen.getWidth(), roomH = screen.getHeight() - kHostTitleH;
+    if (roomW > 0 && roomH > 0 && (scaled (w) > roomW || scaled (h) > roomH))
+    {
+        const float most = juce::jmin ((float) roomW / (float) kMinW, (float) roomH / (float) kMinH);
+        if (most < scale)
+            scale = juce::jmax (0.5f, std::floor (most * 100.0f) / 100.0f);
+        w = juce::jlimit (kMinW, w, (int) ((float) roomW / scale));
+        h = juce::jlimit (kMinH, h, (int) ((float) roomH / scale));
+        fittedSize = { scaled (w), scaled (h) };
+    }
+    else
+    {
+        proc.uiWidth = w;
+        proc.uiHeight = h;
+    }
     setResizeLimits (scaled (kMinW), scaled (kMinH), scaled (kMaxW), scaled (kMaxH));
     content.setTransform (juce::AffineTransform::scale (scale));
     setSize (scaled (w), scaled (h));
@@ -694,7 +815,9 @@ juce::PopupMenu TamerAudioProcessorEditor::createSettingsMenu() const
     m.addItem (2, "Dark", true, cur == ThemeId::Dark);
     m.addSectionHeader (ko (u8"화면 배율 (UI Scale)"));
     for (int i = 0; i < (int) std::size (kScalePercent); ++i)
-        m.addItem (10 + i, juce::String (kScalePercent[i]) + " %", true, juce::roundToInt (scale * 100.0f) == kScalePercent[i]);
+        m.addItem (10 + i, juce::String (kScalePercent[i]) + " %", true, juce::roundToInt (chosenScale * 100.0f) == kScalePercent[i]);
+    if (scale < chosenScale)
+        m.addItem (98, ko (u8"화면에 맞춰 ") + juce::String (juce::roundToInt (scale * 100.0f)) + ko (u8" %로 표시 중"), false, false);
     m.addSeparator();
     m.addItem (99, juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, false, false);   // to read, not to choose
     return m;
@@ -733,8 +856,9 @@ void TamerAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
         refreshPresetBox();
 }
 
-// The Process box names its channels after the stereo mode; on a mono track there is nothing to choose.
-void TamerAudioProcessorEditor::refreshTargetBox()
+// The Process box names its channels after the stereo mode. On a mono track there is nothing to choose: Stereo, Process and
+// Link are switched off, and say why.
+void TamerAudioProcessorEditor::refreshChannelControls()
 {
     const int mode = proc.apvts.getRawParameterValue (pid::stmode)->load() > 0.5f ? 1 : 0;
     if (mode != targetBoxMode)
@@ -745,9 +869,31 @@ void TamerAudioProcessorEditor::refreshTargetBox()
         targetBox.changeItemText (3, mode == 1 ? "Side" : "Right");
         targetBox.setSelectedId (selected, juce::dontSendNotification);   // shows the new name
     }
-    const bool stereo = proc.getTotalNumOutputChannels() > 1;
-    targetBox.setEnabled (stereo);
-    targetLabel.setEnabled (stereo);
+    const int channels = juce::jmin (2, proc.getTotalNumOutputChannels());
+    if (channels == channelsShown)
+        return;
+    channelsShown = channels;
+    const bool stereo = channels > 1;
+    auto show = [stereo] (std::initializer_list<juce::Component*> parts, const char* inStereo, const char* inMono)
+    {
+        for (auto* c : parts)
+        {
+            c->setEnabled (stereo);
+            setHint (*c, ko (stereo ? inStereo : inMono));
+        }
+    };
+    show ({ &stereoLabel, &stereoBox }, u8"Stereo — 채널을 좌우 (L/R)로 다룰지, 가운데와 양옆 (Mid/Side)으로 다룰지",
+          u8"Stereo — 모노 트랙이라 나눌 채널이 없어서 꺼져 있습니다");
+    show ({ &targetLabel, &targetBox }, u8"Process — 스테레오 트랙에서 깎을 채널. Both = 둘 다, 나머지 = 그 채널만",
+          u8"Process — 모노 트랙이라 고를 채널이 없어서 꺼져 있습니다");
+    show ({ &linkLabel, &linkSlider, &linkValue }, u8"Link — 두 채널을 얼마나 똑같이 깎을지. 100 %면 좌우 이미지가 그대로입니다 (더블클릭 = 100 %)",
+          u8"Link — 모노 트랙이라 맞출 채널이 없어서 꺼져 있습니다");
+}
+
+void TamerAudioProcessorEditor::refreshUndoButtons()
+{
+    undoButton.setEnabled (proc.undoManager.canUndo());
+    redoButton.setEnabled (proc.undoManager.canRedo());
 }
 
 void TamerAudioProcessorEditor::setHints()
@@ -760,11 +906,12 @@ void TamerAudioProcessorEditor::setHints()
     setHint (redoButton, ko (u8"Redo — 되돌린 것 다시 적용"));
     setHint (aButton, ko (u8"A — 비교용 설정 A. A와 B에 서로 다른 설정을 두고 오가며 들어 봅니다"));
     setHint (bButton, ko (u8"B — 비교용 설정 B. A와 B에 서로 다른 설정을 두고 오가며 들어 봅니다"));
-    setHint (copyButton, ko (u8"Copy — 지금 설정을 A/B의 다른 쪽에 복사"));
+    setHint (copyButton, ko (u8"Copy — 지금 설정을 프리셋 이름까지 A/B의 다른 쪽에 복사 (Undo로 되돌리기)"));
     setHint (deltaButton, ko (u8"Delta — 깎아 낸 소리만 듣기. 확인한 뒤에 꼭 끄세요"));
     setHint (bypassButton, ko (u8"Bypass — 처리하지 않은 원음 듣기 (켜고 꺼도 타이밍은 밀리지 않습니다)"));
     setHint (simpleButton, ko (u8"Simple — 자주 쓰는 것만 크게 보기 (소리는 바뀌지 않습니다)"));
     setHint (gearButton, ko (u8"설정 — 테마 (Sakura / Dark), 화면 배율"));
+    setHint (versionLabel, ko (u8"지금 설치된 버전"));
 
     // the default is told with the knob's own text, so the two cannot differ
     const char* const knobHints[] = {
@@ -773,8 +920,8 @@ void TamerAudioProcessorEditor::setHints()
         u8"Q — 높이면 좁은 소리만 좁게, 낮추면 넓게 다듬습니다",
         u8"Attack — 소리가 튈 때 얼마나 빨리 깎기 시작할지",
         u8"Release — 튀는 소리가 지나간 뒤 얼마나 빨리 놓을지",
-        u8"Threshold — 이보다 작은 소리는 건드리지 않습니다. 그래프의 Threshold 선과 같습니다",
-        u8"Slope — Threshold 선의 기울기 (1 kHz 기준). 화면의 스펙트럼도 같이 기울어집니다",
+        u8"Threshold — 이보다 작은 소리는 건드리지 않습니다 (그래프의 가로선)",
+        u8"Slope — Threshold 선의 기울기 (1 kHz 기준). 스펙트럼도 같이 기울어집니다",
         u8"Mix — 원음과 처리한 소리의 비율. 0 %면 원음 그대로입니다",
         u8"Output — 플러그인에서 나가는 소리의 크기",
     };
@@ -786,17 +933,8 @@ void TamerAudioProcessorEditor::setHints()
     setHint (autoGainButton, autoGain);
     setHint (autoGainCaption, autoGain);
     setHint (autoGainValue, ko (u8"Auto Gain이 지금 올리는 양 (꺼져 있을 때는 켜면 올라갈 양)"));
-    setHint (meters, ko (u8"IN / OUT — 들어오는 소리와 나가는 소리의 피크 (dBFS). 0 dB를 넘으면 숫자가 빨간 칸으로 바뀝니다"));
+    setHint (meters, ko (u8"IN / OUT — 들어오고 나가는 소리의 최근 1.5초 피크 (dBFS). 0 dBFS에 닿으면 숫자 칸이 빨개집니다"));
 
-    const auto stereo = ko (u8"Stereo — 채널을 좌우 (L/R)로 다룰지, 가운데와 양옆 (Mid/Side)으로 다룰지");
-    setHint (stereoLabel, stereo);
-    setHint (stereoBox, stereo);
-    const auto process = ko (u8"Process — 스테레오 트랙에서 깎을 채널. Both = 둘 다, 나머지 = 그 채널만");
-    setHint (targetLabel, process);
-    setHint (targetBox, process);
-    const auto link = ko (u8"Link — 두 채널을 얼마나 똑같이 깎을지. 100 %면 좌우 이미지가 그대로입니다 (더블클릭 = 100 %)");
-    for (auto* c : std::initializer_list<juce::Component*> { &linkLabel, &linkSlider, &linkValue })
-        setHint (*c, link);
     setHint (scButton, ko (u8"SC — 어디를 깎을지를 사이드체인으로 들어온 소리로 정합니다 (깎이는 것은 이 트랙)"));
     setHint (listenButton, ko (u8"Listen — 사이드체인으로 들어온 소리 듣기 (SC가 켜져 있을 때만)"));
     setHint (latencyLabel, ko (u8"이 플러그인이 만드는 지연. DAW가 자동으로 맞춥니다"));
@@ -884,15 +1022,17 @@ void TamerAudioProcessorEditor::openSaveOverlay()
 {
     juce::Component::SafePointer<TamerAudioProcessorEditor> safe (this);
     saveOverlay = std::make_unique<SaveOverlay> (
-        [safe] (const juce::String& name)
+        [safe] (const juce::String& name) -> juce::String
         {
             if (safe == nullptr)
-                return;
-            if (safe->proc.presets.saveUser (name))
-            {
-                safe->refreshPresetBox();
-                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });
-            }
+                return {};
+            auto why = PresetManager::SaveError::None;
+            if (! safe->proc.presets.saveUser (name, &why))
+                return why == PresetManager::SaveError::NoName ? ko (u8"이름을 입력하세요 (? * / : 같은 기호는 이름에서 빠짐)")
+                                                               : ko (u8"저장하지 못함: 프리셋 폴더에 쓸 수 없음");
+            safe->refreshPresetBox();
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });
+            return {};
         },
         [safe]
         {
@@ -914,8 +1054,7 @@ void TamerAudioProcessorEditor::timerCallback()
     spectrum.tick();
     meters.tick();
 
-    undoButton.setEnabled (proc.undoManager.canUndo());
-    redoButton.setEnabled (proc.undoManager.canRedo());
+    refreshUndoButtons();
 
     const auto& p = pal();
     {
@@ -937,12 +1076,15 @@ void TamerAudioProcessorEditor::timerCallback()
         const double now = tamer::uiNowMs();
         if (proc.scPeak.exchange (0.0f) > 1.0e-5f)   // above -100 dBFS
             lastScSignalMs = now;
+        if (! meters.isBetweenBursts())              // (in between nothing new is known)
+            scSilent = now - lastScSignalMs > 600.0;
         auto st = SpectrumView::ScStatus::Off;
         if (scOn)
         {
-            if (proc.scChannels.load() == 0)
+            // before the first block of audio only the bus itself says whether the host has connected something
+            if (proc.scBlocks.load() == 0 ? ! proc.sidechainBusOn() : proc.scChannels.load() == 0)
                 st = SpectrumView::ScStatus::NotConnected;
-            else if (now - lastScSignalMs > 600.0)
+            else if (scSilent)
                 st = SpectrumView::ScStatus::Silent;
             else
                 st = listenButton.getToggleState() ? SpectrumView::ScStatus::Listening : SpectrumView::ScStatus::Active;
@@ -953,7 +1095,7 @@ void TamerAudioProcessorEditor::timerCallback()
     if (proc.presets.getCurrentIndex() != lastPresetIndex || proc.presets.getCurrentName() != lastPresetName
         || proc.presets.isModified() != lastPresetModified)
         refreshPresetBox();
-    refreshTargetBox();
+    refreshChannelControls();
     if (viewWaits)
         applyView (theme->getView());
     refreshSwitch();
@@ -1011,8 +1153,13 @@ void TamerAudioProcessorEditor::paintContent (juce::Graphics& g)
 void TamerAudioProcessorEditor::resized()
 {
     const int w = juce::roundToInt ((float) getWidth() / scale), h = juce::roundToInt ((float) getHeight() / scale);
-    proc.uiWidth = w;
-    proc.uiHeight = h;
+    // (a host that rounds may give back a pixel more or less than it was asked for)
+    const bool fitted = std::abs (getWidth() - fittedSize.x) <= 2 && std::abs (getHeight() - fittedSize.y) <= 2;
+    if (! fitted && ! settingSize)
+    {
+        proc.uiWidth = w;
+        proc.uiHeight = h;
+    }
     content.setBounds (0, 0, w, h);   // (lays itself out: layoutContent)
 }
 

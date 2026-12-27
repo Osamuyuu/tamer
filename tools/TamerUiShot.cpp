@@ -1,7 +1,7 @@
 // Renders the real editor (same sources as the plug-in) to PNG after feeding audio,
 // so the GUI can be checked without a DAW.
 // usage: TamerUiShot in.wav out_prefix [seconds [pictures | views]]
-//        pictures: only the pictures of both views; views: only the checks of ViewTests.h
+//        pictures: only the pictures of both views; views: only the checks of ViewTests.h; use: only those of UseTests.h
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -15,6 +15,7 @@
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include "UseTests.h"
 #include "ViewTests.h"
 
 using namespace juce;
@@ -219,6 +220,7 @@ static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& a
         set ("delta", 1.0f);
         set ("autogain", 1.0f);
         take (theme, ViewId::Simple, 1.0f, 1120, 680, "simple" + t + "_hidden");
+        take (theme, ViewId::Simple, 2.0f, 1120, 680, "simple" + t + "_hidden_200");
         set ("delta", 0.0f);
         set ("sc", 1.0f);
         take (theme, ViewId::Simple, 1.0f, 900, 560, "simple" + t + "_sc_min");
@@ -250,6 +252,46 @@ static void takePictures (TamerAudioProcessor& proc, const AudioBuffer<float>& a
         w.box (0).hideEditor (true);
         proc.presets.load (0);
     }
+
+#ifndef TAMER_OLD_WINDOW
+    // a mono track; a name that cannot be saved; 200 % on a screen that has no room for it
+    for (const auto theme : { ThemeId::Sakura, ThemeId::Dark })
+    {
+        const String t = theme == ThemeId::Dark ? "_dark" : "";
+        look->setTheme (theme);
+        look->setScale (1.0f);
+        look->setView (ViewId::Full);
+        auto mono = std::make_unique<TamerAudioProcessor>();
+        mono->setPlayConfigDetails (1, 1, proc.getSampleRate(), 512);
+        mono->prepareToPlay (proc.getSampleRate(), 512);
+        viewtests::Window w (*mono);
+        viewtests::Rig { *mono, audio, 512 }.play (1.0);
+        for (auto* l : viewtests::all<Label> (*w.editor))
+            if (l->getText() == "Link")
+                w.tamed->testHintFor (l);
+        w.tick();
+        savePng (*w.editor, File (prefix + "_full" + t + "_mono.png"));
+        for (auto* b : viewtests::all<TextButton> (*w.editor))
+            if (b->getButtonText() == "Save")
+                b->onClick();
+        for (auto* o : viewtests::all<SaveOverlay> (*w.editor))
+            o->trySave ("???");
+        savePng (*w.editor, File (prefix + "_full" + t + "_notsaved.png"));
+    }
+    {
+        const auto screen = screenArea();
+        setScreenAreaForTesting ({ 0, 0, 1366, 728 });
+        look->setTheme (ThemeId::Sakura);
+        look->setScale (2.0f);
+        look->setView (ViewId::Simple);
+        std::unique_ptr<AudioProcessorEditor> ed (proc.createEditor());
+        ed->setVisible (true);
+        viewtests::Rig { proc, audio, 512 }.play (1.0);
+        dynamic_cast<TamerAudioProcessorEditor*> (ed.get())->testTick();
+        savePng (*ed, File (prefix + "_simple_small_screen.png"));
+        setScreenAreaForTesting (screen);
+    }
+#endif
 
     // Band Listen: the band around 6 kHz, held with the mouse
     {
@@ -294,6 +336,9 @@ int main (int mainArgc, char* mainArgv[])
                               .getChildFile ("TamerUiShot_" + String::toHexString (Random::getSystemRandom().nextInt64()));
     tamer::PresetManager::setUserDirectoryForTesting (testRoot.getChildFile ("Presets"));
     tamer::ThemeManager::setSettingsFileForTesting (testRoot.getChildFile ("Tamer.settings"));
+#ifndef TAMER_OLD_WINDOW
+    tamer::setScreenAreaForTesting ({ 0, 0, 10000, 10000 });   // the sizes of the windows do not depend on this machine's screen
+#endif
     say ("test data folder: " + testRoot.getFullPathName());
     const File inFile { File::getCurrentWorkingDirectory().getChildFile (argv[1]) };
     const String prefix (argv[2]);
@@ -330,7 +375,11 @@ int main (int mainArgc, char* mainArgv[])
     if (argc > 4)
     {
         const String only (argv[4]);
-        const int failed = only == "views" ? viewtests::run (*proc, in, block) : 0;
+        int failed = 0;
+        if (only == "views")
+            failed = viewtests::run (*proc, in, block);
+        if (only == "use")
+            failed = viewtests::runUse (*proc, in, block);
         if (only == "pictures")
             takePictures (*proc, in, prefix);
         testRoot.deleteRecursively();
@@ -757,6 +806,8 @@ int main (int mainArgc, char* mainArgv[])
             check ("sc: status 'listening'", ok (sv->getSidechainStatus() == St::Listening), 1.0f, 0.0f);
             runWithSc (silence);
             tickAfter (700.0);
+            runWithSc (silence);   // (the host goes on playing)
+            tickAfter (20.0);
             check ("sc: 'no signal' again 0.6 s after the signal stopped", ok (sv->getSidechainStatus() == St::Silent), 1.0f, 0.0f);
             lisB->triggerClick();
             scB->triggerClick();
@@ -3136,6 +3187,9 @@ int main (int mainArgc, char* mainArgv[])
     // the two views: checks of their own, and pictures
     ed.reset();
     fails += viewtests::run (*proc, in, block);
+#ifndef TAMER_OLD_WINDOW
+    fails += viewtests::runUse (*proc, in, block);
+#endif
     takePictures (*proc, in, prefix);
 
     fails += picturesNotWritten;

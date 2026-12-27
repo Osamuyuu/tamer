@@ -77,7 +77,9 @@ public:
     std::atomic<float> inPeak[2] {}, outPeak[2] {};
     std::atomic<float> scPeak { 0.0f };        // sidechain peak since the editor last read it
     std::atomic<int> scChannels { 0 };         // channels the host currently feeds to the sidechain bus
-    std::atomic<int> scBlocks { 0 };           // processed blocks (lets the editor tell "no audio running")
+    std::atomic<int> scBlocks { 0 };           // blocks since prepareToPlay: before the first one scChannels says nothing
+    /** The host has switched the sidechain bus on. */
+    bool sidechainBusOn() const { const auto* b = getBus (true, 1); return b != nullptr && b->isEnabled(); }
     std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its meters on new audio
     std::atomic<int> badSamples { 0 };         // NaN / Inf / absurdly large input samples replaced by silence
     int uiWidth = 1120, uiHeight = 680;

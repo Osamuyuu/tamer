@@ -6,12 +6,13 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "PluginProcessor.h"
+#include "UiHelpers.h"
 
 namespace tamer
 {
-    /** The clock (ms) the editor's displays go by: meters and spectrum holding still between bursts of audio,
-        the sidechain "no signal" message. Time::getMillisecondCounterHiRes() unless a test has set its own clock
-        (so a test does not depend on how fast the machine runs). */
+    /** The clock (ms) the editor goes by: meters and spectrum holding still between bursts of audio, the sidechain
+        "no signal" message, the pause that ends a turn of the wheel. Time::getMillisecondCounterHiRes() unless a test has
+        set its own clock (so a test does not depend on how fast the machine runs). */
     double uiNowMs();
     void setUiClockForTesting (std::function<double()> clock);   // nullptr: the real clock again
 }
@@ -20,7 +21,7 @@ namespace tamer
     threshold line (drag), and two editable curves:
     Amount (0..200 %) and Sensitivity (offset to the Sensitivity knob, -100..+100 %).
     The curve being edited is picked with the two buttons above the plot; its nodes can be dragged,
-    double-click adds / removes, wheel = width, right-click = type / delete.
+    double-click adds / removes, wheel = width, right-click = type / delete. With Shift, Ctrl or Cmd a drag is fine.
     Alt (Option on a Mac) + press and hold anywhere in the plot = Band Listen (drag = frequency, wheel = width). */
 class SpectrumView : public juce::Component
 {
@@ -89,9 +90,10 @@ public:
     juce::Rectangle<float> testGrLabelArea() const { return grLabelArea; }
     juce::Rectangle<float> testGrScaleArea (int i) const { return grScaleArea[i]; }   // 0..2: -6, -12, -18 dB
     juce::Rectangle<float> testThreshLabelArea() const { return threshLabelArea; }
+    juce::Rectangle<float> testScArea() const { return scArea; }
     juce::Rectangle<float> testCurveScaleArea (int i) const { return curveScaleArea[i]; }   // top, middle, bottom; empty: left out
     float testCurveYAt (float x) const { return curveY (curve, x); }
-    float testNowDb() const { return now().db; }
+    float testNowDb() const { return nowCut.db; }
     juce::String testNowText() const { return nowText; }
     bool testThresholdShown() const { return thresholdShown(); }
     static float testNodeRadius();
@@ -140,7 +142,8 @@ private:
     int nodeForPointer (juce::Point<float> p) const;   // the same, but keeps the node the wheel is turning
     bool nearThreshold (juce::Point<float> p) const;
     int nearestGrid (float hz) const;
-    static float wheelSteps (const juce::MouseWheelDetails&) noexcept;
+    void takeHold (const juce::MouseEvent&);   // a drag of a node or of the threshold begins here
+    void moveHeld (const juce::MouseEvent&);
     void stopDrag();              // ends whatever the mouse is doing (gestures, Band Listen)
     void resetGrPeak();
     void showNodeMenu (int i, juce::Component* parentForTesting = nullptr);
@@ -149,7 +152,6 @@ private:
     void drawHeader (juce::Graphics&);
     float drawNow (juce::Graphics&);           // Simple: the largest cut of this moment; returns where it ends
     void trackNow (const tamer::DisplayFrame*, double ms);
-    Cut now() const noexcept { return nowCut.db >= nowCutBefore.db ? nowCut : nowCutBefore; }
     bool thresholdShown() const;
     float curveY (Curve, float x) const;
     bool curveRunsThrough (juce::Rectangle<float> box) const;   // the curve being edited, or one of its nodes
@@ -162,7 +164,7 @@ private:
     juce::RangedAudioParameter* threshP = nullptr;
     juce::RangedAudioParameter* slopeP = nullptr;
 
-    juce::TextButton amountButton { "Amount" }, sensButton { "Sensitivity" };
+    tamer::PushButton amountButton { "Amount" }, sensButton { "Sensitivity" };
     Curve curve = Curve::Amount;
     bool simple = false;
     int headerRoom = 0;
@@ -172,12 +174,14 @@ private:
     juce::Rectangle<int> header;
     int G = 0;
     std::array<float, tamer::kMaxGrid> freq {}, spec {}, red {}, redMax {};
-    double lastUpdateMs = 0.0, lastFrameMs = 0.0;
+    double lastUpdateMs = 0.0;
+    tamer::Bursts bursts;
     float grPeakDb = 0.0f, grPeakHz = 0.0f;   // largest cut since the last reset, and where
-    Cut nowCut, nowCutBefore;                  // largest cut of this half of a second or so, and of the one before
-    double nowUntilMs = 0.0;
+    Cut nowCut;                                 // largest cut of the last 1.5 s
+    tamer::RecentPeak recentCuts { tamer::kPeakMs };
     juce::String nowText;
     juce::Rectangle<float> grLabelArea;         // "Max ..." text in the header: click = reset
+    juce::Rectangle<float> scArea;              // what is said about the sidechain, in the header
     juce::Rectangle<float> threshLabelArea, curveScaleArea[3];   // where these texts are free of the curve and its nodes
     bool pressOnLabel = false;                  // the click sequence under way began on that text
     juce::Rectangle<float> grScaleArea[3];      // "-6 dB", "-12 dB", "-18 dB", right of the plot
@@ -188,11 +192,15 @@ private:
     int dragNode = -1, hoverNode = -1;
     bool hoverThresh = false, mouseInside = false;
     juce::Point<float> mousePos;
+    juce::Point<float> heldLast, heldMoved;     // the mouse, and how far what it holds has moved with it (fine: a tenth)
+    float heldHz = 0.0f, heldY = 0.0f;          // where that was: a node's frequency and height, the threshold's height
 
     float audHz = 1000.0f, audWidth = 0.5f;    // Band Listen
     juce::String notice;                         // short message at the mouse (no free node)
     juce::Point<float> noticePos;
-    int wheelNode = -1, wheelSerial = -1;        // consecutive wheel turns on one node are one undo step
+    int wheelNode = -1, wheelSerial = -1;        // one turn of the wheel on one node is one undo step
+    double wheelMs = 0.0;
+    float wheelWidth = 0.0f, wheelSet = 0.0f;    // the width it has come to, and what the parameter made of it
     int wheelHoldNode = -1;                      // the node the wheel is turning while the pointer stays where it is
     juce::Point<float> wheelHoldPos;
     Curve wheelCurve = Curve::Amount;

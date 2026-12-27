@@ -16,7 +16,6 @@ namespace
     constexpr float kSpecReleaseDbPerS = 40.0f;
     constexpr float kRedReleaseDbPerS = 30.0f;
     constexpr float kNodeRadius = 7.5f;
-    constexpr double kNowMs = 600.0;           // Simple view: a largest cut stays readable for one to two times this
     constexpr float kTextPx = 14.0f;           // axes, scales, labels in the plot
     constexpr float kTextH = 18.0f;            // the height of a line of it
     constexpr float kGrBase = 0.07f;           // the reduction hangs from this part of the height
@@ -166,14 +165,25 @@ juce::String SpectrumView::getHint() const
                                   : ko (u8"노드 — 끌기: 어디까지 깎을지   휠: 기울기   우클릭: 종류   더블클릭: 삭제");
     }
     if (drag == Drag::Thresh || (mouseInside && hoverThresh))
-        return ko (u8"Threshold — 이 선보다 작은 소리는 건드리지 않습니다   위아래로 끌기: 조절");
+        return ko (u8"Threshold — 이 선보다 작은 소리는 건드리지 않습니다   위아래로 끌기: 조절 (Shift: 미세하게)");
+    if (mouseInside && ! scArea.isEmpty() && scArea.contains (mousePos))
+    {
+        switch (scStatus)
+        {
+            case ScStatus::Active:       return ko (u8"사이드체인으로 들어온 소리로 어디를 깎을지 정하는 중입니다");
+            case ScStatus::Listening:    return ko (u8"사이드체인으로 들어온 소리가 들립니다. Listen을 끄면 이 트랙의 소리로 돌아갑니다");
+            case ScStatus::NotConnected: return ko (u8"SC가 켜져 있지만 연결된 것이 없습니다. DAW에서 이 플러그인의 사이드체인에 트랙을 보내세요");
+            case ScStatus::Silent:       return ko (u8"SC가 켜져 있지만 사이드체인으로 들어오는 소리가 없습니다");
+            case ScStatus::Off:          break;
+        }
+    }
     if (mouseInside && ! grLabelArea.isEmpty() && grLabelArea.contains (mousePos))
         return ko (u8"가장 많이 깎인 양과 그 주파수 — 클릭하면 지우고 다시 기록");
     if (simple && mouseInside && plot.contains (mousePos))
-        return pal().light ? ko (u8"분홍 = 들어온 소리   파랑 = 지금 깎는 양   선 = 어디를 깎을지: 점을 끌어서 옮기고, 더블클릭으로 추가·삭제")
-                           : ko (u8"회색 = 들어온 소리   초록 = 지금 깎는 양   흰 선 = 어디를 깎을지: 점을 끌어서 옮기고, 더블클릭으로 추가·삭제");
+        return pal().light ? ko (u8"분홍 = 들어온 소리   파랑 = 깎는 양   선 = 어디를 깎을지 (점: 끌어서 이동, 더블클릭: 추가·삭제)")
+                           : ko (u8"회색 = 들어온 소리   초록 = 깎는 양   흰 선 = 어디를 깎을지 (점: 끌어서 이동, 더블클릭: 추가·삭제)");
     if (simple && mouseInside && header.toFloat().contains (mousePos))
-        return ko (u8"지금 가장 많이 깎고 있는 양과 그 주파수");
+        return ko (u8"최근 1.5초 동안 가장 많이 깎은 양과 그 주파수");
     return {};
 }
 
@@ -372,10 +382,8 @@ void SpectrumView::tick()
         proc.engine.setAudition (audHz, audWidth);   // keep-alive: the engine lets go if this stops coming
     DisplayFrame f;
     const bool fresh = proc.engine.fetchDisplay (f);
-    if (fresh)
-        lastFrameMs = now;
     trackNow (fresh ? &f : nullptr, now);
-    if (! fresh && now - lastFrameMs < 250.0)
+    if (bursts.between (now, fresh))
     {
         repaint();
         return;
@@ -421,21 +429,20 @@ void SpectrumView::tick()
     repaint();
 }
 
-// The largest cut of the last moment: a larger one shows at once, a smaller one when the larger is about a second old, so
-// that the number can be read. With no new audio it goes out after the same time.
+// The largest cut of the last moment: a larger one shows at once, a smaller one when the larger is 1.5 s old, so that the
+// number can be read. With no new audio it goes out after the same time.
 void SpectrumView::trackNow (const DisplayFrame* f, double ms)
 {
-    if (ms >= nowUntilMs)
+    if (f != nullptr && bypassRaw->load() < 0.5f)
     {
-        nowCutBefore = nowCut;
-        nowCut = {};
-        nowUntilMs = ms + kNowMs;
+        Cut most;
+        for (int i = 0; i < f->G; ++i)
+            if (f->freq[i] >= kFMin && f->redPeakDb[i] > most.db)
+                most = { f->redPeakDb[i], f->freq[i] };
+        recentCuts.add (ms, most.db, most.hz);
     }
-    if (f == nullptr || bypassRaw->load() >= 0.5f)
-        return;
-    for (int i = 0; i < f->G; ++i)
-        if (f->freq[i] >= kFMin && f->redPeakDb[i] > nowCut.db)
-            nowCut = { f->redPeakDb[i], f->freq[i] };
+    const auto* p = recentCuts.get (ms);
+    nowCut = p != nullptr ? Cut { p->value, p->extra } : Cut();
 }
 
 //==============================================================================
@@ -505,7 +512,8 @@ void SpectrumView::placeThresholdLabel (float w)
     {
         for (const float x : { cx + off, cx - off - w })
         {
-            for (const float top : { y - kTextH - 2.0f, y + 3.0f })
+            // above the line, below it, or (near 0 dB) below the line the cut hangs from
+            for (const float top : { y - kTextH - 2.0f, y + 3.0f, y < base ? base + 3.0f : y + 3.0f })
             {
                 const juce::Rectangle<float> box (x, top, w, kTextH);
                 bool free = area.contains (box) && (base < box.getY() - 1.0f || base > box.getBottom() + 1.0f);
@@ -639,13 +647,13 @@ float SpectrumView::drawNow (juce::Graphics& g)
     std::vector<Part> parts;
     if (bypassRaw->load() >= 0.5f)
         parts.push_back ({ ko (u8"Bypass 켜짐 — 원음이 그대로 나갑니다"), pxFont (17.0f, true), p.accentText });
-    else if (const auto cut = now(); cut.db < 0.1f)
+    else if (nowCut.db < 0.1f)
         parts.push_back ({ ko (u8"지금은 깎는 소리 없음"), pxFont (17.0f), p.textDim });
     else
     {
         parts.push_back ({ ko (u8"지금 최대"), pxFont (17.0f), p.textDim });
-        parts.push_back ({ "-" + juce::String (cut.db, 1) + " dB", pxFont (24.0f, true), p.reductionText });
-        parts.push_back ({ ko (u8"· ") + formatHz (cut.hz), pxFont (20.0f, true), p.reductionText });
+        parts.push_back ({ "-" + juce::String (nowCut.db, 1) + " dB", pxFont (24.0f, true), p.reductionText });
+        parts.push_back ({ ko (u8"· ") + formatHz (nowCut.hz), pxFont (20.0f, true), p.reductionText });
     }
     nowText.clear();
     float x = plot.getX();
@@ -689,6 +697,7 @@ void SpectrumView::drawHeader (juce::Graphics& g)
         right = grLabelArea.getX() - 14.0f;
     }
 
+    scArea = {};
     if (scStatus == ScStatus::Off || (simple && scStatus == ScStatus::Listening))   // (there the lit mark says it)
         return;
     juce::StringArray texts;   // the longest that fits
@@ -709,12 +718,13 @@ void SpectrumView::drawHeader (juce::Graphics& g)
     const auto font = pxFont (simple ? 15.0f : kTextPx, simple && col == p.meterClip);
     for (auto& t : texts)
     {
-        if ((float) textWidth (font, t) <= right - left)
+        const float w = (float) textWidth (font, t);
+        if (w <= right - left)
         {
+            scArea = { simple ? right - w : (left + right - w) * 0.5f, simple ? 9.0f : 4.0f, w, 25.0f };
             g.setFont (font);
             g.setColour (col);
-            g.drawText (t, juce::Rectangle<float> (left, simple ? 9.0f : 4.0f, right - left, 25.0f),
-                        simple ? juce::Justification::centredRight : juce::Justification::centred, false);
+            g.drawText (t, scArea, simple ? juce::Justification::centredRight : juce::Justification::centred, false);
             break;
         }
     }
@@ -967,12 +977,13 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
     // the click sequence began on the label, so the double-click does not add a node there.
     pressOnLabel = onLabel || (pressOnLabel && e.getNumberOfClicks() > 1);
 
-    if (e.mods.isPopupMenu())
+    if (ni >= 0 && e.mods.isPopupMenu())
     {
-        if (ni >= 0)
-            showNodeMenu (ni);
+        showNodeMenu (ni);
         return;
     }
+    if (isOtherButton (e.mods))
+        return;
 
     if (e.mods.isAltDown())
     {
@@ -990,6 +1001,7 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
     {
         drag = Drag::Node;
         dragNode = ni;
+        takeHold (e);
         refs (curve, ni).freq->beginChangeGesture();
         refs (curve, ni).amt->beginChangeGesture();
     }
@@ -1000,8 +1012,47 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
     else if (nearThreshold (e.position))
     {
         drag = Drag::Thresh;
+        takeHold (e);
         threshP->beginChangeGesture();
     }
+}
+
+// What is dragged keeps its distance to the pointer: nothing jumps on the first pixel, also when it was taken beside its
+// middle or stands at the edge of the plot because its corner lies outside.
+void SpectrumView::takeHold (const juce::MouseEvent& e)
+{
+    heldLast = e.position;
+    heldMoved = {};
+    heldY = yForDb (plain (threshP));
+    if (drag == Drag::Node)
+    {
+        const auto n = nodeParams (curve, dragNode);
+        heldHz = n.freq;
+        heldY = yForW (valueToW (curve, n.amt));
+    }
+}
+
+// Follows the mouse, with Shift, Ctrl or Cmd by a tenth of each movement: pressing the key or letting it go in the middle
+// of a drag changes the speed from there on. What went past the end of the range is dropped before a fine movement: at a
+// tenth of the speed the way back over it would be ten times as long.
+void SpectrumView::moveHeld (const juce::MouseEvent& e)
+{
+    const auto step = e.position - heldLast;
+    heldLast = e.position;
+    if (! isFine (e.mods))
+    {
+        heldMoved += step;
+        return;
+    }
+    const bool node = drag == Drag::Node;
+    const float top = node ? yForW (2.0f) : yForDb (kThreshMax), bottom = node ? yForW (0.0f) : yForDb (kThreshMin);
+    heldMoved.y = juce::jlimit (top - heldY, bottom - heldY, heldMoved.y);
+    if (node)
+    {
+        const float perOct = plot.getWidth() / std::log2 (kFMax / kFMin);
+        heldMoved.x = juce::jlimit (perOct * std::log2 (kFreqMin / heldHz), perOct * std::log2 (kFreqMax / heldHz), heldMoved.x);
+    }
+    heldMoved += step * kFineFactor;
 }
 
 void SpectrumView::mouseDrag (const juce::MouseEvent& e)
@@ -1009,29 +1060,17 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
     mousePos = e.position;
     if (drag == Drag::Node && dragNode >= 0)
     {
+        moveHeld (e);
         const auto& n = refs (curve, dragNode);
-        const auto np = nodeParams (curve, dragNode);
-        if (curve == Curve::Amount)
-        {
-            if (np.type == NodeBell)
-            {
-                setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x)));
-                setPlain (n.amt, juce::jlimit (0.0f, 200.0f, wForY (e.position.y) * 100.0f));
-            }
-            else
-            {
-                setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x) / cornerFactor (curve, np)));
-            }
-        }
-        else
-        {
-            setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, freqForX (e.position.x) / cornerFactor (curve, np)));
-            setPlain (n.amt, wToValue (Curve::Sens, wForY (e.position.y)));
-        }
+        if (heldMoved.x != 0.0f || plain (n.freq) != heldHz)
+            setPlain (n.freq, juce::jlimit (kFreqMin, kFreqMax, heldHz * std::pow (kFMax / kFMin, heldMoved.x / plot.getWidth())));
+        if (curve == Curve::Sens || nodeParams (curve, dragNode).type == NodeBell)
+            setPlain (n.amt, wToValue (curve, wForY (heldY + heldMoved.y)));
     }
     else if (drag == Drag::Thresh)
     {
-        setPlain (threshP, juce::jlimit (kThreshMin, kThreshMax, dbForY (e.position.y)));
+        moveHeld (e);
+        setPlain (threshP, juce::jlimit (kThreshMin, kThreshMax, dbForY (heldY + heldMoved.y)));
     }
     else if (drag == Drag::Audition)
     {
@@ -1048,7 +1087,7 @@ void SpectrumView::mouseUp (const juce::MouseEvent&)
 void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
 {
     // with Alt held the second press is Band Listen again: no node is removed or added
-    if (e.mods.isAltDown())
+    if (e.mods.isAltDown() || isOtherButton (e.mods))
         return;
 
     const int ni = hitNode (e.position);
@@ -1089,31 +1128,13 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
     repaint();
 }
 
-// How many 15 % steps a wheel event is worth: one wheel notch = one step.
-//  - Windows: 120 units per notch (JUCE deltaY 0.234); high-resolution wheels and touchpads send parts of that
-//    and move in proportion.
-//  - macOS: events without precise deltas (a mouse wheel) come in another unit (JUCE scales them by 10 / 256),
-//    so each of them is one step, as in 1.3; precise deltas (trackpad, Magic Mouse: isSmooth, many small events
-//    per swipe) move in proportion.
-//  - The momentum that continues after the fingers have left a trackpad (isInertial) and a sideways scroll
-//    (deltaY 0) do nothing.
-float SpectrumView::wheelSteps (const juce::MouseWheelDetails& w) noexcept
-{
-    if (w.deltaY == 0.0f || w.isInertial)
-        return 0.0f;
-    constexpr float notch = 0.5f * 120.0f / 256.0f;
-   #if JUCE_MAC
-    const float s = w.isSmooth ? w.deltaY / notch : (w.deltaY > 0.0f ? 1.0f : -1.0f);
-   #else
-    const float s = w.deltaY / notch;
-   #endif
-    return juce::jlimit (-1.0f, 1.0f, s) * (w.isReversed ? -1.0f : 1.0f);
-}
-
+// One notch of the wheel is one step of 15 % (with Shift, Ctrl or Cmd a tenth of it); a sideways scroll does nothing.
 void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const float steps = wheelSteps (w);
+    const float steps = juce::jlimit (-1.0f, 1.0f, wheelNotches (w, w.deltaY)) * (isFine (e.mods) ? kFineFactor : 1.0f);
 
+    if (drag == Drag::Node || drag == Drag::Thresh)
+        return;   // one thing at a time
     if (drag == Drag::Audition)
     {
         if (steps != 0.0f)
@@ -1140,17 +1161,28 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     }
 
     auto* p = refs (curve, ni).width;
-    // a wheel turn has no mouse-down: it starts its own undo step, further turns on the same node join it
-    const bool sameTurn = wheelNode == ni && wheelCurve == curve && wheelSerial == proc.getUndoSerial();
+    const double now = tamer::uiNowMs();
+    const bool sameNode = wheelNode == ni && wheelCurve == curve && now - wheelMs < kWheelPauseMs;
+    wheelMs = now;
+    // a wheel turn has no mouse-down: it starts its own undo step; what follows on the same node without a pause joins it
+    const bool sameTurn = sameNode && wheelSerial == proc.getUndoSerial();
+    // what is less than a step of the parameter is kept for the next message (a touchpad sends many small ones)
+    if (! sameNode || plain (p) != wheelSet)
+        wheelWidth = plain (p);
+    wheelWidth = juce::jlimit (kWidthMin, kWidthMax, wheelWidth * std::pow (1.15f, -steps));
+    if (! sameTurn)
+        wheelSerial = -1;
+    if (p->convertFrom0to1 (p->convertTo0to1 (wheelWidth)) != plain (p))
     {
         const juce::ScopedValueSetter<bool> join (proc.joinUndoStep, sameTurn);
         p->beginChangeGesture();
-        setPlain (p, juce::jlimit (kWidthMin, kWidthMax, plain (p) * std::pow (1.15f, -steps)));
+        setPlain (p, wheelWidth);
         p->endChangeGesture();
+        wheelSerial = proc.getUndoSerial();
     }
+    wheelSet = plain (p);
     wheelNode = ni;
     wheelCurve = curve;
-    wheelSerial = proc.getUndoSerial();
 }
 
 void SpectrumView::showNodeMenu (int i, juce::Component* parentForTesting)

@@ -268,6 +268,7 @@ void TamerAudioProcessor::prepareToPlay (double sampleRate, int)
     const int nCh = juce::jlimit (1, 2, getTotalNumOutputChannels());
     engine.prepare (sampleRate, nCh, readParams());
     setLatencySamples (engine.getLatencySamples());
+    scBlocks.store (0);   // what the host feeds now is not known before the next block
 }
 
 // The host's "start again from nothing" (Audio Unit Reset, VST3 setProcessing (false)): the engine clears
