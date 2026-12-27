@@ -136,6 +136,14 @@ inline void sizeWhenItOpens (Report& r, Rig& rig)
         one->uiWidth = 1500;
         one->uiHeight = 860;
     }
+    {
+        // the screen of the computer this runs on, whatever it is
+        tamer::setScreenAreaForTesting ({});
+        const auto real = tamer::screenArea (Component());
+        auto e = open (*one);
+        r.expect ("size: at 200 % on this computer's own screen (" + String (real.getWidth()) + " x " + String (real.getHeight()) + ") it opens with " + sizeOf (*e),
+                  real.isEmpty() || (e->getWidth() <= real.getWidth() && e->getHeight() <= real.getHeight() - 80));
+    }
     tamer::setScreenAreaForTesting (screen);
     r.expect ("size: on a large screen it is what was chosen again (" + sizeOf (*open (*one)) + ")", sizeOf (*open (*one)) == "3000 x 1720");
     look->setScale (1.0f);
