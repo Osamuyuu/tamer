@@ -898,6 +898,11 @@ inline void wheelAndTouchpad (Report& r, Rig& rig)
 /** Call it while nothing holds the settings (no window, no SharedResourcePointer): each window then reads the file. */
 inline void settingsThatCannotBeRead (Report& r, Rig& rig)
 {
+   #if JUCE_WINDOWS
+    constexpr bool windows = true;
+   #else
+    constexpr bool windows = false;      // (there a read-only file is replaced all the same)
+   #endif
     r.line ("a settings file that cannot be read:");
     const auto file = ThemeManager::getSettingsFile();
     {
@@ -949,6 +954,19 @@ inline void settingsThatCannotBeRead (Report& r, Rig& rig)
             r.expect ("settings: held by another program when the first window opens: " + first + ", a second later " + still + "; let go: " + shown (*look)
                           + ", the window " + String (width) + " -> " + String (e->getWidth()) + " px wide",
                       first == "Sakura, 1.00, Simple" && still == first && shown (*look) == "Dark, 1.50, Full" && t->getView() == ViewId::Full && e->getWidth() == roundToInt (1.5 * width));
+    }
+    {
+        ThemeManager::setSettingsFileForTesting (file);
+        SharedResourcePointer<ThemeManager> look;
+        std::unique_ptr<AudioProcessorEditor> e (rig.proc.createEditor());
+        auto* t = dynamic_cast<TamerAudioProcessorEditor*> (e.get());
+        file.setReadOnly (true);
+        const double start = Time::getMillisecondCounterHiRes();
+        look->setView (ViewId::Simple);
+        const double ms = Time::getMillisecondCounterHiRes() - start;
+        file.setReadOnly (false);
+        r.expect ("settings: read-only: Simple is there after " + String (roundToInt (ms)) + " ms (want under 400), the file has " + saved(),
+                  ms < 400.0 && t->getView() == ViewId::Simple && (! windows || saved() == "Dark, 1.50, Full"));
     }
     {
         SharedResourcePointer<ThemeManager> look;

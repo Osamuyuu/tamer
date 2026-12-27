@@ -283,13 +283,19 @@ void ThemeManager::readAgain()
 // Only what was changed: another DAW may have changed the rest. A damaged file is written anew, with all of it.
 void ThemeManager::save (const juce::String& key, const juce::var& value)
 {
-    if (isTimerRunning() && isHeldByAnother (getSettingsFile()))
+    const auto file = getSettingsFile();
+    bool leaveIt = isTimerRunning() && isHeldByAnother (file);     // nobody knows yet what it holds
+   #if JUCE_WINDOWS
+    // read-only: JUCE would try for a second to replace it, the window frozen (on a Mac it is replaced at once)
+    leaveIt = leaveIt || (file.existsAsFile() && ! file.hasWriteAccess());
+   #endif
+    if (leaveIt)
     {
-        stopTimer();   // nobody knows yet what it holds: it stays as it is, and the windows of this process keep the choice
+        stopTimer();   // the open windows keep the choice
         gKnown = true;
         return;
     }
-    juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+    juce::PropertiesFile props (file, settingsOptions());
     if (! props.isValidFile())
     {
         props.setValue ("theme", themeName (currentTheme()));
