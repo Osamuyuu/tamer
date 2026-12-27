@@ -1131,7 +1131,7 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
 // One notch of the wheel is one step of 15 % (with Shift, Ctrl or Cmd a tenth of it); a sideways scroll does nothing.
 void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const float steps = juce::jlimit (-1.0f, 1.0f, wheelNotches (w, w.deltaY)) * (isFine (e.mods) ? kFineFactor : 1.0f);
+    const float steps = juce::jlimit (-1.0f, 1.0f, wheelNotches (w, wheelDelta (e.mods, w))) * (isFine (e.mods) ? kFineFactor : 1.0f);
 
     if (drag == Drag::Node || drag == Drag::Thresh)
         return;   // one thing at a time

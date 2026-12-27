@@ -22,6 +22,13 @@ inline void dragOn (Component& c, Point<float> from, Point<float> to, int keys =
     c.mouseUp (mouseAt (c, to, from, 1, true, leftWith (keys)));
 }
 
+/** The letters of a Mac's font are wider than those of Windows: what fits here must have room for them. */
+#if JUCE_MAC
+constexpr float kWider = 1.0f;
+#else
+constexpr float kWider = 1.12f;
+#endif
+
 /** One message of a wheel or touchpad: 120 units are a notch. */
 inline void wheelOn (Component& c, Point<float> at, float units, ModifierKeys mods = {})
 {
@@ -154,7 +161,7 @@ inline void savingSaysWhy (Report& r, Rig& rig)
         return all<SaveOverlay> (*w.editor).empty() ? String ("(closed)") : title.getText();
     };
     const auto before = title.getText();
-    auto fits = [&] (const String& t) { return tamer::textWidth (title.getFont(), t) <= title.getWidth(); };
+    auto fits = [&] (const String& t) { return (float) tamer::textWidth (title.getFont(), t) * kWider <= (float) title.getWidth(); };
     const auto empty = says ("");
     r.expect ("save: an empty name: " + empty, empty != before && empty != "(closed)" && fits (empty));
     const auto signs = says ("???");
@@ -667,6 +674,24 @@ inline void wheelAndTouchpad (Report& r, Rig& rig)
         sliders.push_back ({ all<Label> (*w.knobs[(size_t) i])[1]->getText(), &w.slider (i) });
     sliders.push_back ({ "Link", link });
 
+    // a Mac turns the wheel sideways while Shift is held: up is up all the same, and fine
+    {
+        auto shifted = [] (Component& c, Point<float> at)
+        {
+            MouseWheelDetails d {};
+            d.deltaX = 0.5f * 120.0f / 256.0f;
+            d.isSmooth = true;
+            c.mouseWheelMove (mouseAt (c, at, at, 0, false, ModifierKeys (ModifierKeys::shiftModifier)), d);
+        };
+        rig.set ("depth", 8.0f);
+        rig.set ("n0_width", 1.0f);
+        shifted (w.slider (0), middleOf (w.slider (0)));
+        shifted (g, g.testNodePos (0));
+        r.expect ("wheel: turned sideways by Shift, as on a Mac: Depth 8.00 -> " + String (rig.get ("depth"), 2) + ", a node's width 1.000 -> " + String (rig.get ("n0_width"), 3),
+                  std::abs (rig.get ("depth") - 8.07f) < 0.011f && std::abs (rig.get ("n0_width") - 0.986f) < 0.006f);
+        clock.now += 2000.0;
+    }
+
     // one notch, in one message or in many
     StringArray bad;
     for (auto& slider : sliders)
@@ -867,7 +892,6 @@ inline void everythingHasAHint (Report& r, Rig& rig)
 {
     r.line ("hints:");
     SharedResourcePointer<ThemeManager> look;
-    constexpr float wider = 1.12f;   // the letters of a Mac's font
     for (const auto view : { ViewId::Simple, ViewId::Full })
         for (const auto theme : { ThemeId::Sakura, ThemeId::Dark })
         {
@@ -893,8 +917,8 @@ inline void everythingHasAHint (Report& r, Rig& rig)
                     if (hint.isEmpty() || hint == idle)
                         without.add (name);
                     // (what the bar says about nothing in particular is chosen by its width while it runs)
-                    if (hint != idle && (float) tamer::textWidth (bar.getFont(), hint) * wider > (float) bar.getWidth())
-                        tooLong.add (String (roundToInt ((float) tamer::textWidth (bar.getFont(), hint) * wider)) + " of " + String (bar.getWidth()) + " px: " + hint);
+                    if (hint != idle && (float) tamer::textWidth (bar.getFont(), hint) * kWider > (float) bar.getWidth())
+                        tooLong.add (String (roundToInt ((float) tamer::textWidth (bar.getFont(), hint) * kWider)) + " of " + String (bar.getWidth()) + " px: " + hint);
                 };
                 if (view == ViewId::Full)
                     buttonNamed (*w.editor, "Save")->onClick();   // (its dialog too)
@@ -928,7 +952,7 @@ inline void everythingHasAHint (Report& r, Rig& rig)
                 const String which = tag + (channels == 1 ? "mono: " : "stereo: ");
                 r.expect (which + "each of the " + String (n) + " controls, captions and displays has a hint of its own", without.isEmpty());
                 listUpTo (r, without, 12);
-                r.expect (which + "the hints fit at 900 px with letters 12 % wider too", tooLong.isEmpty());
+                r.expect (which + "the hints fit at 900 px, also with letters " + String (kWider, 2) + " times as wide", tooLong.isEmpty());
                 listUpTo (r, tooLong, 12);
             }
         }

@@ -90,9 +90,8 @@ void FineSlider::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhe
 {
     if (! isEnabled() || held || e.mods.isAnyMouseButtonDown())
         return;   // one thing at a time
-    // (a Mac turns the wheel sideways while Shift is held)
-    const float notches = wheelNotches (w, std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY)
-                              * (isFine (e.mods) ? kFineFactor : 1.0f);
+    const bool sideways = std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown();   // turns it too, as juce::Slider has it
+    const float notches = wheelNotches (w, sideways ? -w.deltaX : wheelDelta (e.mods, w)) * (isFine (e.mods) ? kFineFactor : 1.0f);
     if (notches == 0.0f)
         return;
 
@@ -1028,7 +1027,7 @@ void TamerAudioProcessorEditor::openSaveOverlay()
                 return {};
             auto why = PresetManager::SaveError::None;
             if (! safe->proc.presets.saveUser (name, &why))
-                return why == PresetManager::SaveError::NoName ? ko (u8"이름을 입력하세요 (? * / : 같은 기호는 이름에서 빠짐)")
+                return why == PresetManager::SaveError::NoName ? ko (u8"이름을 입력하세요 (? * / : 등은 이름에서 빠짐)")
                                                                : ko (u8"저장하지 못함: 프리셋 폴더에 쓸 수 없음");
             safe->refreshPresetBox();
             juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });

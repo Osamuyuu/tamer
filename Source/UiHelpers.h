@@ -37,7 +37,13 @@ private:
 
 using PushButton = LeftClick<juce::TextButton>;
 
-/** How many notches of a mouse wheel an event is worth; up is positive. delta: the event's deltaY (or deltaX).
+/** A Mac turns the wheel sideways while Shift is held; up is up all the same. */
+inline float wheelDelta (const juce::ModifierKeys& m, const juce::MouseWheelDetails& w) noexcept
+{
+    return w.deltaY == 0.0f && m.isShiftDown() ? w.deltaX : w.deltaY;
+}
+
+/** How many notches of a mouse wheel an event is worth; up is positive. delta: the event's deltaY, or what stands for it.
      - Windows: 120 units per notch (JUCE deltaY 0.234); high-resolution wheels and touchpads send parts of that and move
        in proportion.
      - macOS: events without precise deltas (a mouse wheel) come in another unit (JUCE scales them by 10 / 256), so each of
