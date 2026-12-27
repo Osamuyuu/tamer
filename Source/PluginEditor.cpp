@@ -91,9 +91,11 @@ void FineSlider::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhe
     if (! isEnabled() || held || e.mods.isAnyMouseButtonDown())
         return;   // one thing at a time
     const bool sideways = std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown();   // turns it too, as juce::Slider has it
-    const float notches = wheelNotches (w, sideways ? -w.deltaX : wheelDelta (e.mods, w)) * (isFine (e.mods) ? kFineFactor : 1.0f);
-    if (notches == 0.0f)
+    float notches = wheelNotches (w, sideways ? -w.deltaX : wheelDelta (e.mods, w));
+    if (notches == 0.0f || notchTwice (e, notches))
         return;
+    if (isFine (e.mods))
+        notches *= kFineFactor;
 
     const double now = uiNowMs();
     if (now - wheelMs >= kWheelPauseMs)
@@ -244,7 +246,8 @@ void MeterView::tick()
     for (int i = 0; i < 4; ++i)
     {
         const float db = juce::Decibels::gainToDecibels (v[i], -100.0f);
-        level[i] = juce::jmax (db, level[i] - 24.0f * dt);
+        // (falling from the end of the scale, however far beyond it a peak was: a broken sample is told by the number)
+        level[i] = juce::jmin (kTopDb, juce::jmax (db, level[i] - 24.0f * dt));
         if (fresh)
             peaks[i].add (now, db);
         const auto* peak = peaks[i].get (now);
@@ -265,7 +268,7 @@ void MeterView::paint (juce::Graphics& g)
     const float rowH = 19.0f;
     header.removeFromTop (header.getHeight() - 2.0f * rowH);
     g.setFont (pxFont (kTextPx));
-    auto mapY = [&r] (float db) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * r.getHeight(); };
+    auto mapY = [&r] (float db) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db - kBottomDb) / (kTopDb - kBottomDb)) * r.getHeight(); };
 
     const float colW = r.getWidth() / 2.0f;
     for (int grp = 0; grp < 2; ++grp)
@@ -281,7 +284,7 @@ void MeterView::paint (juce::Graphics& g)
             g.setColour (p.meterWell);
             g.fillRect (bar);
             const float y = mapY (level[idx]);
-            g.setGradientFill (juce::ColourGradient (p.meterHigh, 0.0f, mapY (6.0f),
+            g.setGradientFill (juce::ColourGradient (p.meterHigh, 0.0f, mapY (kTopDb),
                                                      p.meterLow, 0.0f, mapY (-40.0f), false));
             g.fillRect (bar.withTop (y));
             hmax = juce::jmax (hmax, hold[idx]);

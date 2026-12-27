@@ -3,6 +3,10 @@
 
 #include "ViewTests.h"
 
+#if ! JUCE_WINDOWS
+ #include <sys/stat.h>
+#endif
+
 #ifndef TAMER_OLD_WINDOW
 
 namespace viewtests
@@ -39,6 +43,19 @@ inline void wheelOn (Component& c, Point<float> at, float units, ModifierKeys mo
 }
 
 inline Point<float> middleOf (const Component& c) { return c.getLocalBounds().getCentre().toFloat(); }
+
+/** Another program holds the file for as long as this lives: it is there, but cannot be read. */
+struct HeldFile
+{
+   #if JUCE_WINDOWS
+    explicit HeldFile (const File& f) : mapped (f, MemoryMappedFile::readOnly, true) {}
+    MemoryMappedFile mapped;
+   #else
+    explicit HeldFile (const File& f) : path (f.getFullPathName()) { ::chmod (path.toRawUTF8(), 0); }
+    ~HeldFile() { ::chmod (path.toRawUTF8(), 0644); }
+    const String path;
+   #endif
+};
 
 /** The clock the displays go by, moved by the test. */
 struct TestClock
@@ -589,6 +606,19 @@ inline void meterNumbers (Report& r, Rig& rig)
         r.expect ("meter: ... and -0.2 dB does not", red() == 0);
     }
     {
+        // a broken sample, a number but no sound
+        peak (1.0e7f);
+        tick (16.0);
+        const float told = m.testHold (2);
+        int ms = 0;
+        for (; ms < 20000 && m.testLevel (2) > -39.0f; ms += 16)
+        {
+            peak (0.01f);
+            tick (16.0);
+        }
+        r.expect ("meter: after a broken sample (" + String (told, 0) + " dB) the bars are back at -40 dB in " + String (ms) + " ms", std::abs (told - 140.0f) < 0.1f && ms < 2200);
+    }
+    {
         // a steady tone that arrives every half second (a large buffer, or a DAW that works ahead)
         const double sr = p->getSampleRate();
         AudioBuffer<float> buf (2, rig.block);
@@ -697,6 +727,31 @@ inline void wheelAndTouchpad (Report& r, Rig& rig)
         shifted (g, g.testNodePos (0));
         r.expect ("wheel: turned sideways by Shift, as on a Mac: Depth 8.00 -> " + String (rig.get ("depth"), 2) + ", a node's width 1.000 -> " + String (rig.get ("n0_width"), 3),
                   std::abs (rig.get ("depth") - 8.07f) < 0.011f && std::abs (rig.get ("n0_width") - 0.986f) < 0.006f);
+        clock.now += 2000.0;
+    }
+
+    // Windows sometimes delivers a notch twice, with the same time; parts of one may well come at the same time
+    {
+        MouseWheelDetails d {};
+        d.deltaY = 0.5f * 120.0f / 256.0f;
+        rig.set ("depth", 8.0f);
+        rig.set ("n0_width", 1.0f);
+        const auto onKnob = mouseAt (w.slider (0), middleOf (w.slider (0)), middleOf (w.slider (0)), 0), onNode = mouseAt (g, g.testNodePos (0), g.testNodePos (0), 0);
+        for (int twice = 0; twice < 2; ++twice)
+        {
+            w.slider (0).mouseWheelMove (onKnob, d);
+            g.mouseWheelMove (onNode, d);
+        }
+        r.expect ("wheel: a notch delivered twice is one: Depth 8.00 -> " + String (rig.get ("depth"), 2) + ", a node's width 1.000 -> " + String (rig.get ("n0_width"), 3),
+                  std::abs (rig.get ("depth") - 8.70f) < 0.011f && std::abs (rig.get ("n0_width") - 0.870f) < 0.006f);
+        clock.now += 2000.0;
+        rig.set ("depth", 8.0f);
+        const auto parts = mouseAt (w.slider (0), middleOf (w.slider (0)), middleOf (w.slider (0)), 0);
+        d.deltaY *= 0.5f;
+        d.isSmooth = true;
+        for (int half = 0; half < 2; ++half)
+            w.slider (0).mouseWheelMove (parts, d);
+        r.expect ("wheel: two halves of a notch at the same time are a whole one: 8.00 -> " + String (rig.get ("depth"), 2), std::abs (rig.get ("depth") - 8.70f) < 0.011f);
         clock.now += 2000.0;
     }
 
@@ -862,8 +917,44 @@ inline void settingsThatCannotBeRead (Report& r, Rig& rig)
         look->setView (ViewId::Simple);
         r.expect ("settings: the next change writes all of them again", ThemeManager::loadSaved() == ThemeId::Dark
                       && std::abs (ThemeManager::loadSavedScale() - 1.5f) < 0.001f && ThemeManager::loadSavedView() == ViewId::Simple);
+        look->setTheme (ThemeId::Dark);
+        look->setView (ViewId::Full);
+    }
+    auto shown = [] (ThemeManager& m)
+    {
+        return String (tamer::themeName (tamer::currentTheme())) + ", " + String (m.getScale(), 2) + ", " + (m.getView() == ViewId::Full ? "Full" : "Simple");
+    };
+    auto saved = []
+    {
+        return String (tamer::themeName (ThemeManager::loadSaved())) + ", " + String (ThemeManager::loadSavedScale(), 2) + ", " + (ThemeManager::loadSavedView() == ViewId::Full ? "Full" : "Simple");
+    };
+    for (const bool chosenMeanwhile : { false, true })
+    {
+        ThemeManager::setSettingsFileForTesting (file);   // a process that has not read it yet
+        auto held = std::make_unique<HeldFile> (file);
+        SharedResourcePointer<ThemeManager> look;
+        std::unique_ptr<AudioProcessorEditor> e (rig.proc.createEditor());
+        auto* t = dynamic_cast<TamerAudioProcessorEditor*> (e.get());
+        const int width = e->getWidth();
+        const auto first = shown (*look);
+        if (chosenMeanwhile)
+            look->setScale (1.25f);
+        look->readAgain();
+        const auto still = shown (*look);
+        held.reset();
+        look->readAgain();
+        if (chosenMeanwhile)
+            r.expect ("settings: ... chosen meanwhile: " + shown (*look) + "; the file keeps " + saved(), shown (*look) == "Sakura, 1.25, Simple" && saved() == "Dark, 1.50, Full");
+        else
+            r.expect ("settings: held by another program when the first window opens: " + first + ", a second later " + still + "; let go: " + shown (*look)
+                          + ", the window " + String (width) + " -> " + String (e->getWidth()) + " px wide",
+                      first == "Sakura, 1.00, Simple" && still == first && shown (*look) == "Dark, 1.50, Full" && t->getView() == ViewId::Full && e->getWidth() == roundToInt (1.5 * width));
+    }
+    {
+        SharedResourcePointer<ThemeManager> look;
         look->setTheme (ThemeId::Sakura);
         look->setScale (1.0f);
+        look->setView (ViewId::Simple);
     }
     file.deleteFile();
     {

@@ -430,10 +430,16 @@ struct Window
     }
 };
 
+/** Each event has a time of its own: two notches of a wheel with the same time are one. */
+inline Time nextTime()
+{
+    static int64 n = 0;
+    return Time::getCurrentTime() + RelativeTime::milliseconds (++n);
+}
+
 inline MouseEvent mouseAt (Component& c, Point<float> pos, Point<float> down, int clicks = 1, bool dragged = false, ModifierKeys mods = {})
 {
-    static int64 n = 0;   // (a slider takes two wheel events with the same time for one)
-    const auto now = Time::getCurrentTime() + RelativeTime::milliseconds (++n);
+    const auto now = nextTime();
     return { Desktop::getInstance().getMainMouseSource(), pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
              MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY, &c, &c, now, down, now, clicks, dragged };
 }

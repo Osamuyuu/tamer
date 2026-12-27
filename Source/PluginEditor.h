@@ -26,6 +26,7 @@ private:
     double wheelPos = 0.0, wheelValue = 0.0;       // where the wheel has come to (0..1), and what the value became by it
     double wheelMs = 0.0;
     int wheelSerial = -1;
+    tamer::NotchTwice notchTwice;
 };
 
 /** Rotary knob with an editable value box above and a name below. The Simple view draws it larger, with a line under the
@@ -65,6 +66,8 @@ public:
     bool isBetweenBursts() const noexcept { return waiting; }       // no audio since the last tick, and the next is still to come
 
 private:
+    static constexpr float kTopDb = 6.0f, kBottomDb = -60.0f;       // the scale
+
     int headerHeight = 38;
     TamerAudioProcessor& proc;
     float level[4] { -100.0f, -100.0f, -100.0f, -100.0f };

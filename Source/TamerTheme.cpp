@@ -18,6 +18,7 @@ namespace
     // the last scale and view in this process (like gTheme for the theme): they outlive the window
     std::atomic<float> gScale { 1.0f };
     std::atomic<int> gView { (int) ViewId::Simple };
+    bool gKnown = false;    // this process has read the settings file, or chosen something itself (message thread)
 
     juce::Rectangle<int>& screenAreaOverride()
     {
@@ -213,6 +214,10 @@ juce::File ThemeManager::getSettingsFile()
 void ThemeManager::setSettingsFileForTesting (const juce::File& f)
 {
     settingsFileOverride() = f;
+    gTheme = (int) ThemeId::Sakura;     // as in a process that has not read it yet
+    gScale = 1.0f;
+    gView = (int) ViewId::Simple;
+    gKnown = false;
 }
 
 ThemeId ThemeManager::loadSaved()
@@ -243,21 +248,47 @@ ViewId ThemeManager::loadSavedView()
     return props.getValue ("view") == "Full" ? ViewId::Full : ViewId::Simple;
 }
 
+static bool isHeldByAnother (const juce::File& f) { return f.existsAsFile() && ! juce::FileInputStream (f).openedOk(); }
+
 ThemeManager::ThemeManager()
 {
-    if (juce::PropertiesFile (getSettingsFile(), settingsOptions()).isValidFile())   // (no file: that is the defaults)
+    if (! load() && ! gKnown)
+        startTimer (1000);
+}
+
+/** False: another program holds the file for the moment. */
+bool ThemeManager::load()
+{
+    const bool held = isHeldByAnother (getSettingsFile());
+    if (! held && juce::PropertiesFile (getSettingsFile(), settingsOptions()).isValidFile())   // (no file: that is the defaults)
     {
         gTheme = (int) loadSaved();
         gScale = loadSavedScale();
         gView = (int) loadSavedView();
     }
+    gKnown = gKnown || ! held;
     scale = gScale;
     view = (ViewId) gView.load();
+    return ! held;
 }
 
-// Only what was changed: another DAW may have changed the rest. A file that could not be read is written anew, with all of it.
-void ThemeManager::save (const juce::String& key, const juce::var& value) const
+void ThemeManager::readAgain()
 {
+    if (! isTimerRunning() || ! load())
+        return;
+    stopTimer();
+    sendSynchronousChangeMessage();
+}
+
+// Only what was changed: another DAW may have changed the rest. A damaged file is written anew, with all of it.
+void ThemeManager::save (const juce::String& key, const juce::var& value)
+{
+    if (isTimerRunning() && isHeldByAnother (getSettingsFile()))
+    {
+        stopTimer();   // nobody knows yet what it holds: it stays as it is, and the windows of this process keep the choice
+        gKnown = true;
+        return;
+    }
     juce::PropertiesFile props (getSettingsFile(), settingsOptions());
     if (! props.isValidFile())
     {

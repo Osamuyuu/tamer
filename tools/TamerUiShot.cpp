@@ -470,7 +470,7 @@ int main (int mainArgc, char* mainArgv[])
     {
         return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
                            MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
-                           sv, sv, Time::getCurrentTime(), down, Time::getCurrentTime(), clicks, dragged);
+                           sv, sv, viewtests::nextTime(), down, Time::getCurrentTime(), clicks, dragged);
     };
     auto dragFromTo = [&] (Point<float> a, Point<float> b)
     {
@@ -1174,7 +1174,7 @@ int main (int mainArgc, char* mainArgv[])
         {
             return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
                                MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
-                               c, c, Time::getCurrentTime(), down, Time::getCurrentTime(), clicks, dragged);
+                               c, c, viewtests::nextTime(), down, Time::getCurrentTime(), clicks, dragged);
         };
         // a drag as JUCE delivers it: the component first, then the editor (which listens to all its children)
         auto userDrag = [&] (Point<float> a, Point<float> b)

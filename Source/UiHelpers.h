@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <utility>
 
@@ -61,6 +62,21 @@ inline float wheelNotches (const juce::MouseWheelDetails& w, float delta) noexce
    #endif
     return n * (w.isReversed ? -1.0f : 1.0f);
 }
+
+/** Windows sometimes delivers a notch twice, with the same time: the second one is none (juce::Slider has it so, too). */
+class NotchTwice
+{
+public:
+    bool operator() (const juce::MouseEvent& e, float notches)
+    {
+        const bool twice = e.eventTime == last && std::abs (notches) >= 1.0f;
+        last = e.eventTime;
+        return twice;
+    }
+
+private:
+    juce::Time last;
+};
 
 /** A wheel that has rested this long has ended its turn: what it does next is a new step for Undo. */
 constexpr double kWheelPauseMs = 700.0;

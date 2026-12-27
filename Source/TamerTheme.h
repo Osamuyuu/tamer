@@ -57,8 +57,10 @@ void setScreenAreaForTesting (juce::Rectangle<int>);   // empty: the real one ag
 /** What is remembered about the window per computer, not per project: theme, UI scale and view. Shared by all open
     editors through juce::SharedResourcePointer: the first editor to open loads it, a change goes to every open editor and is
     saved (Windows: %APPDATA%\Tamer\Tamer.settings, macOS: ~/Library/Application Support/Tamer/Tamer.settings).
-    A file that is there but cannot be read changes nothing: what this process showed last stays. */
-class ThemeManager : public juce::ChangeBroadcaster
+    A file that is there but cannot be read changes nothing: what this process showed last stays. When another program holds
+    it while the first window of a process opens, it is read again every second until it can be. */
+class ThemeManager : public juce::ChangeBroadcaster,
+                     private juce::Timer
 {
 public:
     ThemeManager();
@@ -69,6 +71,8 @@ public:
     void setView (ViewId);
     ViewId getView() const noexcept { return view; }
 
+    void readAgain();                  // (what the timer does)
+
     static ThemeId loadSaved();        // Sakura unless Dark was picked
     static float loadSavedScale();     // 1.0 unless another scale was picked
     static ViewId loadSavedView();     // Simple unless Full was picked
@@ -76,7 +80,9 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
-    void save (const juce::String& key, const juce::var& value) const;
+    void timerCallback() override { readAgain(); }
+    bool load();
+    void save (const juce::String& key, const juce::var& value);
 
     float scale = 1.0f;
     ViewId view = ViewId::Simple;

@@ -198,6 +198,7 @@ private:
     float audHz = 1000.0f, audWidth = 0.5f;    // Band Listen
     juce::String notice;                         // short message at the mouse (no free node)
     juce::Point<float> noticePos;
+    tamer::NotchTwice notchTwice;
     int wheelNode = -1, wheelSerial = -1;        // one turn of the wheel on one node is one undo step
     double wheelMs = 0.0;
     float wheelWidth = 0.0f, wheelSet = 0.0f;    // the width it has come to, and what the parameter made of it
